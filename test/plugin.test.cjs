@@ -270,6 +270,31 @@ test('storage errors are localized without disclosing database details', async t
 
 const application = { destination: '日本', type: '旅游', status: 'submitted', submittedOn: '2026-01-01', applicationLocation: '上海签证中心', notes: '申请备注' };
 
+test('application numbers are optional and can be added to legacy records', async t => {
+  const { ctx, call, add } = await setup(t);
+  const passportId = await add('passports', passport);
+  const id = randomUUID();
+  const legacy = { ...application, passportId };
+  await ctx.db.exec('INSERT INTO applications (user_id, id, passport_id, data) VALUES (1, ?, ?, ?)',
+    id, passportId, JSON.stringify(legacy));
+  const read = async () => (await call('GET', '/records')).body.applications[0];
+  assert.equal(Object.hasOwn(await read(), 'applicationNumber'), false);
+
+  const applicationNumber = `0001-Jp-${'x'.repeat(72)}`;
+  const save = value => call('POST', '/applications/save', { ...legacy, id, applicationNumber: value }, 1, { lang: 'zh-CN' });
+  assert.equal((await save(`  ${applicationNumber}  `)).status, 200);
+  assert.equal((await read()).applicationNumber, applicationNumber);
+
+  const rejected = await save(`${applicationNumber}x`);
+  assert.equal(rejected.status, 400);
+  assert.equal(rejected.body.error, '申请编号不能超过 80 个字符');
+  assert.equal((await save(1234)).status, 400);
+  assert.equal((await read()).applicationNumber, applicationNumber);
+
+  assert.equal((await save('  ')).status, 200);
+  assert.equal((await read()).applicationNumber, '');
+});
+
 test('multiple application attempts keep their outcomes and remain private', async t => {
   const { call, add } = await setup(t);
   const p1 = await add('passports', passport);
@@ -368,6 +393,45 @@ test('crossings save once for a single leg or twice for a dated return', async t
   const updated = (await call('GET', '/records')).body.stays;
   assert.equal(updated.length, 3);
   assert.equal(updated.find(item => item.id === oneWay.body.id).arrivalPlace, 'NRT');
+});
+
+test('crossings distinguish an unlinked visa, visa-free travel, and a visa on arrival', async t => {
+  const { call, add, addLegacyStay } = await setup(t);
+  const passportId = await add('passports', passport);
+  const visaId = await add('visas', { ...visa, passportId });
+  const body = { ...crossing, passportId };
+  const legacyId = await addLegacyStay({ ...stay, passportId });
+  const freeId = await add('stays', { ...body, visaMode: 'visaFree' });
+  const roundTrip = await call('POST', '/stays/save', { ...body, visaMode: 'visaOnArrival', returnDate: '2026-11-02' });
+  assert.equal(roundTrip.status, 201);
+  const read = async () => (await call('GET', '/records', undefined, 1, { today: '2026-11-10' })).body;
+  const initial = await read();
+  const byId = (records, id) => records.stays.find(record => record.id === id);
+  assert.equal(byId(initial, legacyId).visaMode, undefined);
+  assert.equal(byId(initial, freeId).visaMode, 'visaFree');
+  assert.equal(byId(initial, freeId).visaId, null);
+  assert.equal(byId(initial, roundTrip.body.id).visaMode, 'visaOnArrival');
+  assert.equal(byId(initial, roundTrip.body.id).visaId, null);
+  assert.equal(byId(initial, roundTrip.body.returnId).visaMode, undefined);
+  assert.equal(byId(initial, roundTrip.body.returnId).visaId, null);
+  assert.equal(initial.visas[0].usedEntries, 0);
+
+  assert.equal((await call('POST', '/stays/save', { ...body, id: freeId, visaId, visaMode: 'visaFree' })).status, 400);
+  assert.equal((await call('POST', '/stays/save', { ...body, id: freeId, visaMode: 'invalid' })).status, 400);
+  assert.equal(byId(await read(), freeId).visaMode, 'visaFree');
+  assert.equal((await call('POST', '/stays/save', { ...body, id: freeId, visaId })).status, 200);
+  const linked = await read();
+  assert.equal(byId(linked, freeId).visaId, visaId);
+  assert.equal(byId(linked, freeId).visaMode, undefined);
+  assert.equal(linked.visas[0].usedEntries, 1);
+
+  assert.equal((await call('POST', '/stays/save', { ...body, id: freeId })).status, 200);
+  assert.equal((await call('POST', '/stays/save', { ...stay, id: legacyId, passportId, visaMode: 'visaOnArrival' })).status, 200);
+  const updated = await read();
+  assert.equal(byId(updated, freeId).visaId, null);
+  assert.equal(byId(updated, freeId).visaMode, undefined);
+  assert.equal(byId(updated, legacyId).visaMode, 'visaOnArrival');
+  assert.equal(updated.visas[0].usedEntries, 0);
 });
 
 test('crossing validation and failed return insertion leave no partial records', async t => {

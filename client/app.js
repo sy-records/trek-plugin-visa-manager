@@ -2,10 +2,19 @@
 
 const $ = id => document.getElementById(id);
 const { createTranslator, resolveLanguage } = window.visaI18n;
+const VISA_MODE_PREFIX = 'mode:';
 const PERMIT_PORTS = {
   hongKong: ['luohu', 'futian', 'huanggang', 'shenzhenBay', 'liantang', 'westKowloon', 'hongKongAirport', 'hzmbHongKong', 'shekouFerry'],
   macao: ['gongbei', 'hengqin', 'qingmao', 'hzmbMacao', 'macaoAirport', 'outerHarbourFerry', 'taipaFerry'],
 };
+const regionDisplayNames = {
+  en: new Intl.DisplayNames(['en'], { type: 'region' }),
+  'zh-CN': new Intl.DisplayNames(['zh-CN'], { type: 'region' }),
+};
+const regionSearchNames = new Map(window.visaRegionCodes.map(code => [
+  code, Object.values(regionDisplayNames).map(names => normalizeSearchQuery(names.of(code) ?? code)),
+]));
+const permitSearchTranslators = ['en', 'zh-CN'].map(createTranslator);
 let language = 'en';
 let t = createTranslator(language);
 let data = null;
@@ -13,11 +22,11 @@ let kind = 'passports';
 let editing = null;
 let busy = false;
 let loading = true;
-let regionNames = new Intl.DisplayNames([language], { type: 'region' });
 let loadVersion = 0;
 let loadFailure = null;
 let initialized = false;
 let editorLanguage = null;
+let crossingSearchOpen = false;
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -105,6 +114,9 @@ function renderNotice() {
   $('notice').textContent = t(loading
     ? (initialized ? 'page.loading' : 'page.connecting')
     : (data ? `notices.${kind}` : 'page.notLoaded'));
+  const searchDisabled = loading || !!loadFailure;
+  $('crossing-search').disabled = searchDisabled;
+  $('toggle-crossing-search').disabled = searchDisabled;
 }
 
 function render() {
@@ -133,7 +145,21 @@ function render() {
   }
   $('records').setAttribute('aria-labelledby', `tab-${kind}`);
   renderNotice();
+  renderRecords();
+}
+
+function renderRecords() {
   const records = data[kind] ?? [];
+  const crossingSearch = $('crossing-search');
+  const searchToggle = $('toggle-crossing-search');
+  const results = $('record-results');
+  const canSearch = records.length > 0 && ['stays', 'permitStays'].includes(kind);
+  if (!canSearch) resetCrossingSearch();
+  searchToggle.hidden = !canSearch;
+  searchToggle.setAttribute('aria-expanded', String(crossingSearchOpen));
+  crossingSearch.hidden = !crossingSearchOpen;
+  crossingSearch.placeholder = t(kind === 'permitStays' ? 'search.permitCrossings' : 'search.crossings');
+  crossingSearch.setAttribute('aria-label', crossingSearch.placeholder);
   if (!records.length) {
     const empty = el('div', null, 'empty');
     const hint = ({ passports: 'empty.passportHint', visas: 'empty.visaHint', applications: 'empty.applicationHint', stays: 'empty.stayHint', permits: 'empty.permitHint', permitStays: 'empty.permitStayHint' })[kind];
@@ -143,17 +169,26 @@ function render() {
       add.disabled = loading;
       empty.append(add);
     }
-    $('records').replaceChildren(empty);
+    results.replaceChildren(empty);
+    return;
+  }
+  const query = crossingSearchOpen ? normalizeSearchQuery(crossingSearch.value) : '';
+  const visible = query ? filterCrossings(records, query) : records;
+  if (!visible.length) {
+    const empty = el('p', t('search.noCrossings'), 'empty trek-muted');
+    empty.setAttribute('role', 'status');
+    results.replaceChildren(empty);
     return;
   }
   const list = el('div', null, 'record-list');
-  const sorted = [...records].sort((a, b) => ['stays', 'permitStays'].includes(kind) ? (b.crossingDate ?? b.entryDate).localeCompare(a.crossingDate ?? a.entryDate) : kind === 'visas' ? b.validUntil.localeCompare(a.validUntil) : kind === 'applications' ? b.submittedOn.localeCompare(a.submittedOn) : b.status.localeCompare(a.status));
+  const sorted = [...visible].sort((a, b) => ['stays', 'permitStays'].includes(kind) ? (b.crossingDate ?? b.entryDate).localeCompare(a.crossingDate ?? a.entryDate) : kind === 'visas' ? b.validUntil.localeCompare(a.validUntil) : kind === 'applications' ? b.submittedOn.localeCompare(a.submittedOn) : b.status.localeCompare(a.status));
   for (const record of sorted) list.append(recordCard(record));
-  $('records').replaceChildren(list);
+  results.replaceChildren(list);
 }
 
 function recordCard(record) {
   const card = el('article', null, 'trek-card record');
+  if (kind === 'applications') card.classList.add('application-record');
   const head = el('div', null, 'record-header');
   const title = el('div');
   let status;
@@ -164,7 +199,7 @@ function recordCard(record) {
     title.append(el('h3', record.destination), el('div', `${record.type} · ${masked(record.number)}`, 'record-subtitle'));
     status = validity(record.validFrom, record.validUntil);
   } else if (kind === 'applications') {
-    title.append(el('h3', record.destination), el('div', `${record.type} · ${record.submittedOn}`, 'record-subtitle'));
+    title.append(el('h3', record.destination), el('div', record.type, 'record-subtitle'));
     status = [t(`applicationStatus.${record.status}`), record.status === 'approved' ? 'success' : record.status === 'refused' ? 'danger' : record.status === 'withdrawn' ? 'info' : 'accent'];
   } else if (kind === 'permits') {
     title.append(el('h3', record.holder), el('div', masked(record.number), 'record-subtitle'));
@@ -189,8 +224,8 @@ function recordCard(record) {
     detail(details, t('fields.expiresOn'), record.expiresOn);
     detail(details, t('fields.linkedRecords'), t('values.linkedRecords', { applications: data.applications.filter(a => a.passportId === record.id).length, visas: data.visas.filter(v => v.passportId === record.id).length, stays: data.stays.filter(s => s.passportId === record.id).length }), true);
   } else if (kind === 'visas') {
-    detail(details, t('fields.visaValidity'), t('values.dateRange', { from: record.validFrom, until: record.validUntil }), true);
-    detail(details, t('fields.passportId'), passportLabel(data.passports.find(p => p.id === record.passportId)), true);
+    detail(details, t('fields.visaValidity'), t('values.dateRange', { from: record.validFrom, until: record.validUntil }));
+    detail(details, t('fields.passportId'), passportLabel(data.passports.find(p => p.id === record.passportId)));
     detail(details, t('fields.totalEntries'), record.totalEntries === null ? t('values.multiple') : t('values.entries', { count: record.totalEntries }));
     detail(details, t('fields.usedEntries'), t('values.entries', { count: record.usedEntries }));
     detail(details, t('fields.remainingEntriesOverride'), record.effectiveRemaining === null ? t('values.unlimited') : t('values.entries', { count: record.effectiveRemaining }));
@@ -198,10 +233,11 @@ function recordCard(record) {
     if (record.remainingEntriesOverride !== null) detail(details, t('fields.calculatedRemaining'), record.calculatedRemaining === null ? t('values.unlimited') : t('values.entries', { count: record.calculatedRemaining }));
     if (record.applicationId) detail(details, t('fields.applicationId'), applicationLabel(data.applications.find(a => a.id === record.applicationId)), true);
   } else if (kind === 'applications') {
-    detail(details, t('fields.applicationPassport'), passportLabel(data.passports.find(p => p.id === record.passportId)), true);
-    detail(details, t('fields.applicationLocation'), record.applicationLocation, true);
+    detail(details, t('fields.applicationLocation'), record.applicationLocation, !record.applicationNumber);
+    if (record.applicationNumber) detail(details, t('fields.applicationNumber'), masked(record.applicationNumber));
     detail(details, t('fields.submittedOn'), record.submittedOn);
     detail(details, t('fields.decidedOn'), record.decidedOn);
+    detail(details, t('fields.applicationPassport'), passportLabel(data.passports.find(p => p.id === record.passportId)), true);
     const linkedVisa = data.visas.find(v => v.applicationId === record.id);
     if (linkedVisa) detail(details, t('fields.linkedVisa'), visaLabel(linkedVisa), true);
   } else if (kind === 'permits') {
@@ -230,16 +266,17 @@ function recordCard(record) {
     detail(details, t('fields.currentEndorsement'), endorsement ? `${endorsementLabel(endorsement.type)} · ${t('values.entries', { count: endorsement.usedEntries })} / ${endorsement.totalEntries === null ? t('values.unlimited') : t('values.entries', { count: endorsement.totalEntries })}` : t('select.noEndorsement'), true);
   } else {
     if (record.crossingDate) {
-      if (record.departurePlace) detail(details, t('fields.departurePlace'), record.departurePlace);
-      if (record.arrivalPlace) detail(details, t('fields.arrivalPlace'), record.arrivalPlace);
+      if (record.departurePlace) detail(details, t('fields.departurePlace'), record.departurePlace, !record.arrivalPlace);
+      if (record.arrivalPlace) detail(details, t('fields.arrivalPlace'), record.arrivalPlace, !record.departurePlace);
     } else {
       detail(details, t('fields.entryLocation'), record.entryLocation ?? record.destination);
       detail(details, t('fields.exitLocation'), record.exitLocation || t('values.notProvided'));
       detail(details, t('fields.stayDaysOverride'), t('values.days', { count: record.effectiveDays }));
       if (record.stayDaysOverride !== null) detail(details, t('fields.calculatedDays'), t('values.days', { count: record.calculatedDays }));
     }
-    detail(details, t('fields.travelPassport'), passportLabel(data.passports.find(p => p.id === record.passportId)), true);
-    detail(details, t('fields.visaId'), visaLabel(data.visas.find(v => v.id === record.visaId)), true);
+    detail(details, t('fields.travelPassport'), passportLabel(data.passports.find(p => p.id === record.passportId)));
+    const usedVisa = record.visaMode ? t(`values.${record.visaMode}`) : visaLabel(data.visas.find(v => v.id === record.visaId));
+    detail(details, t('fields.visaId'), usedVisa);
   }
   if (record.notes) detail(details, t('fields.notes'), record.notes, true);
   const actions = el('div', null, 'record-actions');
@@ -260,7 +297,36 @@ function endorsementLabel(type) {
   return t(`select.${normalized === 'other' ? 'otherEndorsement' : normalized}`);
 }
 
-function regionName(code) { return regionNames.of(code) ?? code; }
+function regionName(code) { return regionDisplayNames[language].of(code) ?? code; }
+
+function normalizeSearchQuery(value) {
+  return value.trim().normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
+function matchingRegionCodes(query) {
+  const code = query.toUpperCase();
+  if (regionSearchNames.has(code)) return new Set([code]);
+  const matches = new Set();
+  for (const [region, names] of regionSearchNames) {
+    if (names.some(name => name.includes(query))) matches.add(region);
+  }
+  return matches;
+}
+
+function filterCrossings(records, query) {
+  if (kind === 'permitStays') return records.filter(record => permitCrossingMatches(record, query));
+  const codes = matchingRegionCodes(query);
+  return records.filter(record => codes.has(record.departureCountry) || codes.has(record.arrivalCountry));
+}
+
+function permitCrossingMatches(record, query) {
+  if (record.destination === 'macao' && 'macau'.includes(query)) return true;
+  return permitSearchTranslators.some(translate => [
+    translate(`select.${record.destination}`),
+    portLabel(record, 'entryPort', translate),
+    record.exitDate ? portLabel(record, 'exitPort', translate) : null,
+  ].some(name => name && normalizeSearchQuery(name).includes(query)));
+}
 
 function regionOptions() {
   return window.visaRegionCodes
@@ -270,8 +336,8 @@ function regionOptions() {
 
 function legacyStayEditor() { return kind === 'stays' && !!editing && !editing.crossingDate; }
 
-function portLabel(record, field) {
-  return record[field] === 'other' ? record[`${field}Other`] : t(`port.${record[field]}`);
+function portLabel(record, field, translate = t) {
+  return record[field] === 'other' ? record[`${field}Other`] : translate(`port.${record[field]}`);
 }
 
 function applicationLabel(application) {
@@ -302,6 +368,7 @@ function fieldsFor(record = editing) {
     ['destination', t('fields.destination'), 'text', true], ['type', t('fields.type'), 'text', true],
     ['status', t('fields.applicationStatus'), 'select', true, ['submitted', 'reviewing', 'approved', 'refused', 'withdrawn'].map(status => [status, t(`applicationStatus.${status}`)])],
     ['applicationLocation', t('fields.applicationLocation'), 'text', true],
+    ['applicationNumber', t('fields.applicationNumber'), 'text'],
     ['submittedOn', t('fields.submittedOn'), 'date', true], ['decidedOn', t('fields.decidedOn'), 'date'],
     ['notes', t('fields.notes'), 'textarea'],
   ];
@@ -344,8 +411,11 @@ function fieldsFor(record = editing) {
     ];
   }
   const passport = ['passportId', t('fields.travelPassport'), 'select', true, passportOptions];
-  const visaOptions = data.visas.map(v => [v.id, `${visaLabel(v)} · ${passportLabel(data.passports.find(p => p.id === v.passportId))}`]);
-  const visa = ['visaId', t('fields.visaId'), 'select', false, visaOptions, t('hints.visaId')];
+  const visaOptions = [
+    ...window.visaCrossingModes.map(mode => [`${VISA_MODE_PREFIX}${mode}`, t(`values.${mode}`)]),
+    ...data.visas.map(v => [v.id, `${visaLabel(v)} · ${passportLabel(data.passports.find(p => p.id === v.passportId))}`]),
+  ];
+  const visa = ['visaSelection', t('fields.visaId'), 'select', false, visaOptions, t('hints.visaId')];
   const notes = ['notes', t('fields.notes'), 'textarea'];
   if (legacyStayEditor()) return [
     passport,
@@ -355,10 +425,9 @@ function fieldsFor(record = editing) {
     visa, notes,
   ];
 
-  const regions = regionOptions();
   return [
-    ['departureCountry', t('fields.departureCountry'), 'select', true, regions],
-    ['arrivalCountry', t('fields.arrivalCountry'), 'select', true, regions],
+    ['departureCountry', t('fields.departureCountry'), 'region', true],
+    ['arrivalCountry', t('fields.arrivalCountry'), 'region', true],
     ['departurePlace', t('fields.departurePlace'), 'text'],
     ['arrivalPlace', t('fields.arrivalPlace'), 'text'],
     ['crossingDate', t('fields.crossingDate'), 'date', true],
@@ -384,6 +453,7 @@ function openEditor(record = null, defaults = {}) {
 function editorValue(record, key) {
   if (!record) return undefined;
   if (Object.hasOwn(record, key)) return record[key];
+  if (key === 'visaSelection') return record.visaMode ? `${VISA_MODE_PREFIX}${record.visaMode}` : record.visaId;
   const match = /^(hk|macao)Endorsement(Type|ValidFrom|ValidUntil|TotalEntries)$/.exec(key);
   if (!match) return undefined;
   const destination = match[1] === 'hk' ? 'hongKong' : 'macao';
@@ -484,6 +554,123 @@ function setupReturnFields() {
   update();
 }
 
+function renderRegionPicker(field, caption, key, label, selected) {
+  const value = el('input');
+  value.type = 'hidden';
+  value.id = `field-${key}`;
+  value.name = key;
+  value.value = selected ?? '';
+
+  const input = el('input', null, 'trek-input');
+  input.type = 'text';
+  input.id = `region-${key}`;
+  input.required = true;
+  input.autocomplete = 'off';
+  input.placeholder = t('search.regionPlaceholder');
+  input.value = value.value ? regionName(value.value) : '';
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-expanded', 'false');
+  caption.htmlFor = input.id;
+
+  const popup = el('div', null, 'region-popup');
+  popup.hidden = true;
+  const list = el('div', null, 'region-options');
+  list.id = `${input.id}-options`;
+  list.setAttribute('role', 'listbox');
+  list.setAttribute('aria-label', label);
+  input.setAttribute('aria-controls', list.id);
+  const noMatches = el('p', null, 'trek-muted region-no-matches');
+  noMatches.setAttribute('role', 'status');
+  popup.append(list, noMatches);
+  field.classList.add('region-field');
+  field.append(caption, input, value, popup);
+
+  const options = regionOptions();
+  let active = null;
+  const highlight = option => {
+    active?.setAttribute('aria-selected', 'false');
+    active = option;
+    if (active) {
+      active.setAttribute('aria-selected', 'true');
+      input.setAttribute('aria-activedescendant', active.id);
+      active.scrollIntoView({ block: 'nearest' });
+    } else input.removeAttribute('aria-activedescendant');
+  };
+  const close = () => {
+    highlight(null);
+    popup.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+  };
+  const show = () => {
+    const query = value.value ? '' : normalizeSearchQuery(input.value);
+    const matches = query ? matchingRegionCodes(query) : null;
+    highlight(null);
+    list.replaceChildren(...options.filter(([code]) => !matches || matches.has(code)).map(([code, name]) => {
+      const option = el('div', `${name} (${code})`, 'region-option');
+      option.id = `${list.id}-${code}`;
+      option.dataset.region = code;
+      option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', 'false');
+      return option;
+    }));
+    popup.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    noMatches.textContent = list.childElementCount ? '' : t('search.noRegions');
+    list.scrollTop = 0;
+  };
+  const setCode = code => {
+    const changed = value.value !== code;
+    value.value = code;
+    input.setCustomValidity(!code && input.value ? t('search.chooseRegion') : '');
+    if (changed) value.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const choose = option => {
+    const code = option.dataset.region;
+    input.value = regionName(code);
+    setCode(code);
+    close();
+  };
+
+  input.addEventListener('focus', () => {
+    if (value.value) input.select();
+    show();
+  });
+  input.addEventListener('click', () => { if (popup.hidden) show(); });
+  input.addEventListener('blur', close);
+  input.addEventListener('input', () => {
+    setCode('');
+    show();
+  });
+  input.addEventListener('invalid', event => {
+    event.preventDefault();
+    if (input.form.querySelector(':invalid') !== input) return;
+    errorAt('form-error', input.value.trim() ? t('search.chooseRegion') : t('errors.required', { field: label }));
+    input.focus();
+  });
+  input.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (popup.hidden) show();
+      const next = event.key === 'ArrowDown' ? active?.nextElementSibling ?? list.firstElementChild
+        : active?.previousElementSibling ?? list.lastElementChild;
+      highlight(next);
+    } else if (!popup.hidden && event.key === 'Enter') {
+      event.preventDefault();
+      if (active) choose(active);
+    } else if (!popup.hidden && event.key === 'Escape') {
+      event.preventDefault();
+      close();
+    }
+  });
+  list.addEventListener('mousedown', event => event.preventDefault());
+  list.addEventListener('click', event => {
+    const option = event.target.closest('[data-region]');
+    if (option) choose(option);
+  });
+}
+
 function renderEditor(record) {
   editorLanguage = language;
   errorAt('form-error');
@@ -500,6 +687,10 @@ function renderEditor(record) {
     field.dataset.key = key;
     const caption = el('label', `${label}${required ? ' *' : ''}`, 'trek-label');
     caption.htmlFor = `field-${key}`;
+    if (type === 'region') {
+      renderRegionPicker(field, caption, key, label, editorValue(record, key));
+      return field;
+    }
     if (type === 'date') {
       const input = el('input', null, 'trek-input');
       input.type = 'date';
@@ -550,15 +741,9 @@ function renderEditor(record) {
       }
     });
     if (type !== 'select') input.autocomplete = 'off';
-    if (key === 'departureCountry' || key === 'arrivalCountry') {
-      // Keep native keyboard search and mobile pickers for the long region list.
-      input.setAttribute('data-trek-native', '');
-      input.addEventListener('invalid', event => {
-        event.preventDefault();
-        if (input.form.querySelector(':invalid') !== input) return;
-        errorAt('form-error', t('errors.required', { field: label }));
-        input.focus();
-      });
+    if (key === 'applicationNumber') {
+      input.autocapitalize = 'off';
+      input.spellcheck = false;
     }
     field.append(caption, input);
     if (hint) { const hintNode = el('small', hint); hintNode.id = `hint-${key}`; input.setAttribute('aria-describedby', hintNode.id); field.append(hintNode); }
@@ -585,6 +770,12 @@ $('record-form').addEventListener('submit', async event => {
   if (busy) return;
   const body = Object.fromEntries(new FormData($('record-form')));
   for (const [key, , type] of fieldsFor()) if (type === 'number') body[key] = body[key] === '' ? null : Number(body[key]);
+  if (kind === 'stays') {
+    const { visaSelection } = body;
+    if (visaSelection.startsWith(VISA_MODE_PREFIX)) body.visaMode = visaSelection.slice(VISA_MODE_PREFIX.length);
+    else body.visaId = visaSelection;
+    delete body.visaSelection;
+  }
   if (kind === 'permits') {
     body.endorsements = {};
     for (const [prefix, destination] of [['hk', 'hongKong'], ['macao', 'macao']]) {
@@ -643,7 +834,16 @@ async function deleteRecord(recordKind, record) {
   } catch (error) { errorAt('error', error.message); }
   finally { busy = false; }
 }
-function selectTab(next) { if (!busy) { kind = next; if (data) render(); } }
+function resetCrossingSearch() {
+  crossingSearchOpen = false;
+  $('crossing-search').value = '';
+}
+function selectTab(next) {
+  if (busy || next === kind) return;
+  resetCrossingSearch();
+  kind = next;
+  if (data) render();
+}
 for (const tab of $('tabs').children) tab.addEventListener('click', () => selectTab(tab.dataset.kind));
 $('tabs').addEventListener('keydown', event => {
   const tabs = [...$('tabs').children].filter(tab => !tab.hidden);
@@ -656,6 +856,13 @@ $('tabs').addEventListener('keydown', event => {
 $('add').addEventListener('click', () => openEditor());
 $('retry').addEventListener('click', load);
 $('reveal').addEventListener('change', () => { if (data) render(); });
+$('toggle-crossing-search').addEventListener('click', () => {
+  if (crossingSearchOpen) resetCrossingSearch();
+  else crossingSearchOpen = true;
+  renderRecords();
+  $(crossingSearchOpen ? 'crossing-search' : 'toggle-crossing-search').focus();
+});
+$('crossing-search').addEventListener('input', renderRecords);
 for (const key of ['close', 'cancel']) $(key).addEventListener('click', () => { if (!busy) $('editor').close(); });
 $('editor').addEventListener('cancel', event => { if (busy) event.preventDefault(); });
 window.addEventListener('focus', () => { if (data && data.today !== localDate() && !$('editor').open && !busy) load(); });
@@ -663,7 +870,6 @@ function applyLanguage(locale) {
   const next = resolveLanguage(locale);
   const changed = next !== language;
   language = next;
-  if (changed) regionNames = new Intl.DisplayNames([language], { type: 'region' });
   t = createTranslator(language);
   document.documentElement.lang = language;
   document.title = t('page.title');

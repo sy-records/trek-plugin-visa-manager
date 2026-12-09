@@ -23,12 +23,30 @@
           <button class="tab" id="tab-permits" role="tab" aria-controls="records" data-kind="permits" aria-selected="false" tabindex="-1" data-i18n="types.permits" hidden>HK &amp; Macao permits</button>
           <button class="tab" id="tab-permitStays" role="tab" aria-controls="records" data-kind="permitStays" aria-selected="false" tabindex="-1" data-i18n="types.permitStays" hidden>HK &amp; Macao crossings</button>
         </div>
-        <div class="trek-cluster actions"><label class="reveal trek-muted"><input type="checkbox" id="reveal"> <span data-i18n="page.reveal">Show ID Number</span></label><button id="add" class="trek-btn trek-btn--primary" disabled data-i18n="actions.add">Add</button></div>
+        <div class="trek-cluster actions">
+          <label class="reveal trek-muted"><input type="checkbox" id="reveal"> <span data-i18n="page.reveal">Show ID Number</span></label>
+          <div class="trek-cluster">
+            <button id="toggle-crossing-search" class="trek-btn trek-btn--secondary" type="button" hidden disabled
+              aria-label="Search records" data-i18n-aria="search.toggle" aria-controls="crossing-search" aria-expanded="false">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" aria-hidden="true" focusable="false">
+                <circle cx="11" cy="11" r="7"/>
+                <path d="m16 16 4 4"/>
+              </svg>
+            </button>
+            <button id="add" class="trek-btn trek-btn--primary" disabled data-i18n="actions.add">Add</button>
+          </div>
+        </div>
       </div>
       <p id="error" class="error" role="alert" hidden></p>
       <button id="retry" class="trek-btn trek-btn--secondary" type="button" data-i18n="page.retry" hidden>Retry</button>
       <p id="notice" class="trek-muted" role="status" data-i18n="page.connecting">Connecting to TREK…</p>
-      <div id="records" role="tabpanel" aria-labelledby="tab-passports" aria-busy="true"></div>
+      <div id="records" role="tabpanel" aria-labelledby="tab-passports" aria-busy="true">
+        <input id="crossing-search" class="trek-input" type="search" autocomplete="off"
+          placeholder="Search by country or region" aria-label="Search by country or region"
+          aria-controls="record-results" hidden disabled>
+        <div id="record-results"></div>
+      </div>
     </section>
   </main>
   <dialog id="editor" aria-labelledby="editor-title">

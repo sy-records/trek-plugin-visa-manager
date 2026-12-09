@@ -40,6 +40,7 @@ function id(value, label, optional = false) {
 }
 
 const APPLICATION_STATUSES = ['submitted', 'reviewing', 'approved', 'refused', 'withdrawn'];
+const CROSSING_VISA_MODES = ['visaFree', 'visaOnArrival'];
 const PERMIT_DESTINATIONS = ['hongKong', 'macao'];
 const PERMIT_PORTS = {
   hongKong: ['luohu', 'futian', 'huanggang', 'shenzhenBay', 'liantang', 'westKowloon', 'hongKongAirport', 'hzmbHongKong', 'shekouFerry'],
@@ -61,6 +62,14 @@ function region(value, field) {
   return code;
 }
 
+function validateCrossingVisa(body) {
+  const visaId = id(body.visaId, 'fields.visaId', true);
+  const { visaMode } = body;
+  if (visaMode == null || visaMode === '') return { visaId };
+  if (visaId || !CROSSING_VISA_MODES.includes(visaMode)) throw new InputError('errors.crossingVisaChoice');
+  return { visaId, visaMode };
+}
+
 function validateCrossing(body, common) {
   const departureCountry = region(body.departureCountry, 'fields.departureCountry');
   const arrivalCountry = region(body.arrivalCountry, 'fields.arrivalCountry');
@@ -75,7 +84,6 @@ function validateCrossing(body, common) {
     departurePlace: text(body.departurePlace, 'fields.departurePlace'),
     arrivalPlace: text(body.arrivalPlace, 'fields.arrivalPlace'),
     passportId,
-    visaId: id(body.visaId, 'fields.visaId', true),
   };
 
   const returnDate = date(body.returnDate, 'fields.returnDate');
@@ -178,7 +186,17 @@ function validate(kind, body, { legacyStay = false } = {}) {
     const submittedOn = date(body.submittedOn, 'fields.submittedOn', true);
     const decidedOn = date(body.decidedOn, 'fields.decidedOn');
     if (decidedOn && decidedOn < submittedOn) throw new InputError('errors.applicationDateOrder');
-    return { ...common, passportId: id(body.passportId, 'fields.passportId'), destination: text(body.destination, 'fields.destination', true), type: text(body.type, 'fields.type', true), status: body.status, submittedOn, decidedOn, applicationLocation: text(body.applicationLocation, 'fields.applicationLocation', true) };
+    return {
+      ...common,
+      passportId: id(body.passportId, 'fields.passportId'),
+      destination: text(body.destination, 'fields.destination', true),
+      type: text(body.type, 'fields.type', true),
+      status: body.status,
+      submittedOn,
+      decidedOn,
+      applicationLocation: text(body.applicationLocation, 'fields.applicationLocation', true),
+      applicationNumber: text(body.applicationNumber, 'fields.applicationNumber', false, 80),
+    };
   }
   if (kind === 'passports') {
     const issuedOn = date(body.issuedOn, 'fields.issuedOn');
@@ -193,13 +211,14 @@ function validate(kind, body, { legacyStay = false } = {}) {
     if (validFrom > validUntil) throw new InputError('errors.visaDateOrder');
     return { ...common, passportId: id(body.passportId, 'fields.passportId'), destination: text(body.destination, 'fields.destination', true), type: text(body.type, 'fields.type', true), number: text(body.number, 'fields.visaNumber', false, 80), validFrom, validUntil, totalEntries: integer(body.totalEntries, 'fields.totalEntries', true), maxStayDays: integer(body.maxStayDays, 'fields.maxStayDays', true), remainingEntriesOverride: integer(body.remainingEntriesOverride, 'fields.remainingEntriesOverride', true), applicationId: id(body.applicationId, 'fields.applicationId', true) };
   }
-  if (!legacyStay) return validateCrossing(body, common);
+  const crossingVisa = validateCrossingVisa(body);
+  if (!legacyStay) return validateCrossing(body, { ...common, ...crossingVisa });
   const entryDate = date(body.entryDate, 'fields.entryDate', true);
   const exitDate = date(body.exitDate, 'fields.exitDate');
   if (exitDate && exitDate < entryDate) throw new InputError('errors.stayDateOrder');
   const entryLocation = text(body.entryLocation ?? body.destination, 'fields.entryLocation', true);
   const exitLocation = text(body.exitLocation, 'fields.exitLocation');
-  return { ...common, entryLocation, exitLocation, passportId: id(body.passportId, 'fields.travelPassport'), visaId: id(body.visaId, 'fields.visaId', true), destination: entryLocation, entryDate, exitDate, stayDaysOverride: integer(body.stayDaysOverride, 'fields.stayDaysOverride', true) };
+  return { ...common, ...crossingVisa, entryLocation, exitLocation, passportId: id(body.passportId, 'fields.travelPassport'), destination: entryLocation, entryDate, exitDate, stayDaysOverride: integer(body.stayDaysOverride, 'fields.stayDaysOverride', true) };
 }
 
 // Calendar days, inclusive of entry and exit. UTC arithmetic avoids DST drift.
@@ -260,4 +279,7 @@ function summarizePermits(data, today) {
   return { permits, permitStays };
 }
 
-module.exports = { InputError, id, date, validate, summarize, summarizePermits, normalizeRecord, APPLICATION_STATUSES, PERMIT_DESTINATIONS, PERMIT_PORTS, ENDORSEMENT_TYPES };
+module.exports = {
+  InputError, id, date, validate, summarize, summarizePermits, normalizeRecord,
+  APPLICATION_STATUSES, CROSSING_VISA_MODES, PERMIT_DESTINATIONS, PERMIT_PORTS, ENDORSEMENT_TYPES,
+};

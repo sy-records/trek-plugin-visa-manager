@@ -46,8 +46,8 @@ async function invoke(path, options) {
   try { result = await trek.invoke(sub, options); }
   catch (error) {
     // The host bridge forwards HTTP status, but may omit a plugin's error body.
-    const keys = { 400: 'errors.invalidRecord', 401: 'errors.login', 404: 'errors.missingReference', 409: 'errors.linkedRecords', 500: 'errors.storage' };
-    throw new Error(t(keys[error.code] ?? 'errors.request'));
+    const keys = { 400: 'errors.invalidRecord', 401: 'errors.login', 403: 'errors.tripDenied', 503: 'errors.tripUnavailable', 404: 'errors.missingReference', 409: 'errors.linkedRecords', 500: 'errors.storage' };
+    throw Object.assign(new Error(t(keys[error.code] ?? 'errors.request')), { code: Number(error.code) });
   }
   if (result && typeof result.error === 'string') throw new Error(result.error);
   return result;
@@ -64,7 +64,11 @@ function errorAt(target, message = '', retry = false) {
     if (!retry) loadFailure = null;
   }
 }
-function masked(value) { return !value ? t('values.notProvided') : $('reveal').checked ? value : `•••• ${value.slice(-4)}`; }
+function masked(value) {
+  if (!value) return t('values.notProvided');
+  if (data?.trip?.role === 'read' || $('reveal').checked) return value;
+  return value.length > 4 ? `•••• ${value.slice(-4)}` : '••••';
+}
 function passportLabel(passport) { return passport ? `${passport.country} · ${masked(passport.number)}${passport.status === 'archived' ? t('values.archivedSuffix') : ''}` : t('values.notLinked'); }
 function visaLabel(visa) { return visa ? `${visa.destination} · ${visa.type} · ${visa.validUntil}` : t('values.noVisa'); }
 function detail(list, label, value, wide = false) {
@@ -79,13 +83,15 @@ async function load() {
   const version = ++loadVersion;
   loading = true;
   $('add').disabled = true;
+  $('trip-owner').disabled = $('choose-documents').disabled = $('share').disabled = true;
   $('retry').disabled = true;
   $('records').setAttribute('aria-busy', 'true');
   errorAt('error');
   renderNotice();
   try {
-    const result = await invoke(`/records?today=${localDate()}`);
+    const result = await invoke(scopedPath(`/records?today=${localDate()}`));
     if (version !== loadVersion) return;
+    if (tripId && String(result.trip?.id) !== tripId) throw new Error(t('errors.tripUnavailable'));
     data = result;
     data.applications ??= [];
     data.permits ??= [];
@@ -97,12 +103,17 @@ async function load() {
     render();
   } catch (error) {
     if (version !== loadVersion) return;
+    if (tripId) {
+      clearTripView();
+      if (error.code === 403) tripOwner = null;
+    }
     loadFailure = error;
     errorAt('error', t('messages.loadFailed', { message: error.message }), true);
   } finally {
     if (version === loadVersion) {
       loading = false;
       $('add').disabled = !data;
+      $('choose-documents').disabled = $('share').disabled = !data;
       $('retry').disabled = false;
       renderNotice();
       $('records').setAttribute('aria-busy', 'false');
@@ -111,9 +122,12 @@ async function load() {
 }
 
 function renderNotice() {
-  $('notice').textContent = t(loading
-    ? (initialized ? 'page.loading' : 'page.connecting')
-    : (data ? `notices.${kind}` : 'page.notLoaded'));
+  let notice = `notices.${kind}`;
+  if (tripId) notice = canEdit() && hasTravelDocument() ? 'trip.datesHint' : null;
+  if (!data) notice = 'page.notLoaded';
+  if (loading) notice = initialized ? 'page.loading' : 'page.connecting';
+  $('notice').hidden = !notice;
+  $('notice').textContent = notice ? t(notice) : '';
   const searchDisabled = loading || !!loadFailure;
   $('crossing-search').disabled = searchDisabled;
   $('toggle-crossing-search').disabled = searchDisabled;
@@ -122,6 +136,21 @@ function renderNotice() {
 function render() {
   $('add').disabled = loading;
   $('add').textContent = t('actions.add');
+  if (data.trip) renderTrip();
+  else {
+    $('add').hidden = $('reveal').parentElement.hidden = false;
+    renderOverview();
+  }
+  for (const tab of $('tabs').children) {
+    tab.setAttribute('aria-selected', String(tab.dataset.kind === kind));
+    tab.tabIndex = tab.dataset.kind === kind ? 0 : -1;
+  }
+  $('records').setAttribute('aria-labelledby', `tab-${kind}`);
+  renderNotice();
+  renderRecords();
+}
+
+function renderOverview() {
   const validVisas = data.visas.filter(v => v.validFrom <= data.today && v.validUntil >= data.today).length;
   const metrics = [
     [t('metrics.passports'), data.passports.length, t('metrics.passportHint')],
@@ -139,13 +168,6 @@ function render() {
     card.append(el('span', label, 'metric-label'), el('strong', count), el('span', hint, 'trek-faint metric-label'));
     return card;
   }));
-  for (const tab of $('tabs').children) {
-    tab.setAttribute('aria-selected', String(tab.dataset.kind === kind));
-    tab.tabIndex = tab.dataset.kind === kind ? 0 : -1;
-  }
-  $('records').setAttribute('aria-labelledby', `tab-${kind}`);
-  renderNotice();
-  renderRecords();
 }
 
 function renderRecords() {
@@ -155,11 +177,13 @@ function renderRecords() {
   const results = $('record-results');
   const canSearch = records.length > 0 && ['stays', 'permitStays'].includes(kind);
   if (!canSearch) resetCrossingSearch();
-  searchToggle.hidden = !canSearch;
+  $('crossing-filter').hidden = !canSearch;
   searchToggle.setAttribute('aria-expanded', String(crossingSearchOpen));
+  searchToggle.setAttribute('aria-label', t(crossingSearchOpen ? 'search.close' : 'search.toggle'));
   crossingSearch.hidden = !crossingSearchOpen;
   crossingSearch.placeholder = t(kind === 'permitStays' ? 'search.permitCrossings' : 'search.crossings');
   crossingSearch.setAttribute('aria-label', crossingSearch.placeholder);
+  if (!records.length && tripId) { results.replaceChildren(tripEmpty()); return; }
   if (!records.length) {
     const empty = el('div', null, 'empty');
     const hint = ({ passports: 'empty.passportHint', visas: 'empty.visaHint', applications: 'empty.applicationHint', stays: 'empty.stayHint', permits: 'empty.permitHint', permitStays: 'empty.permitStayHint' })[kind];
@@ -222,15 +246,15 @@ function recordCard(record) {
   if (kind === 'passports') {
     detail(details, t('fields.issuedOn'), record.issuedOn);
     detail(details, t('fields.expiresOn'), record.expiresOn);
-    detail(details, t('fields.linkedRecords'), t('values.linkedRecords', { applications: data.applications.filter(a => a.passportId === record.id).length, visas: data.visas.filter(v => v.passportId === record.id).length, stays: data.stays.filter(s => s.passportId === record.id).length }), true);
+    if (!tripId) detail(details, t('fields.linkedRecords'), t('values.linkedRecords', { applications: data.applications.filter(a => a.passportId === record.id).length, visas: data.visas.filter(v => v.passportId === record.id).length, stays: data.stays.filter(s => s.passportId === record.id).length }), true);
   } else if (kind === 'visas') {
     detail(details, t('fields.visaValidity'), t('values.dateRange', { from: record.validFrom, until: record.validUntil }));
     detail(details, t('fields.passportId'), passportLabel(data.passports.find(p => p.id === record.passportId)));
     detail(details, t('fields.totalEntries'), record.totalEntries === null ? t('values.multiple') : t('values.entries', { count: record.totalEntries }));
     detail(details, t('fields.usedEntries'), t('values.entries', { count: record.usedEntries }));
-    detail(details, t('fields.remainingEntriesOverride'), record.effectiveRemaining === null ? t('values.unlimited') : t('values.entries', { count: record.effectiveRemaining }));
+    if (!tripId) detail(details, t('fields.remainingEntriesOverride'), record.effectiveRemaining === null ? t('values.unlimited') : t('values.entries', { count: record.effectiveRemaining }));
     detail(details, t('fields.maxStayDays'), record.maxStayDays === null ? t('values.notProvided') : t('values.days', { count: record.maxStayDays }));
-    if (record.remainingEntriesOverride !== null) detail(details, t('fields.calculatedRemaining'), record.calculatedRemaining === null ? t('values.unlimited') : t('values.entries', { count: record.calculatedRemaining }));
+    if (!tripId && record.remainingEntriesOverride !== null) detail(details, t('fields.calculatedRemaining'), record.calculatedRemaining === null ? t('values.unlimited') : t('values.entries', { count: record.calculatedRemaining }));
     if (record.applicationId) detail(details, t('fields.applicationId'), applicationLabel(data.applications.find(a => a.id === record.applicationId)), true);
   } else if (kind === 'applications') {
     detail(details, t('fields.applicationLocation'), record.applicationLocation, !record.applicationNumber);
@@ -252,7 +276,8 @@ function recordCard(record) {
         const remaining = endorsement.remainingEntries === null ? t('values.unlimited') : t('values.entries', { count: endorsement.remainingEntries });
         detail(details, label, `${endorsementLabel(endorsement.type)} · ${endorsement.validFrom} – ${endorsement.validUntil}`, true);
         detail(details, t('fields.usedEntries'), t('values.entries', { count: endorsement.usedEntries }));
-        detail(details, t('fields.remainingEntries'), `${remaining} / ${total}`);
+        if (tripId) detail(details, t('fields.totalEntries'), total);
+        else detail(details, t('fields.remainingEntries'), `${remaining} / ${total}`);
       }
     }
   } else if (kind === 'permitStays') {
@@ -279,8 +304,19 @@ function recordCard(record) {
     detail(details, t('fields.visaId'), usedVisa);
   }
   if (record.notes) detail(details, t('fields.notes'), record.notes, true);
+  if (!canEdit()) {
+    card.append(head, details);
+    return card;
+  }
   const actions = el('div', null, 'record-actions');
   const recordKind = kind;
+  if (!tripId && ['stays', 'permitStays'].includes(kind)
+    && Number.isSafeInteger(record.tripId) && record.tripId > 0) {
+    // Explicitly open the plan even if TREK remembers the documents tab.
+    const openTrip = button(t('trip.open'), () => trek.navigate(`/trips/${record.tripId}?tab=plan`));
+    openTrip.classList.add('open-trip');
+    actions.append(openTrip);
+  }
   if (kind === 'applications' && record.status === 'approved' && !data.visas.some(v => v.applicationId === record.id)) {
     actions.append(button(t('actions.createVisa'), () => {
       selectTab('visas');
@@ -396,6 +432,7 @@ function fieldsFor(record = editing) {
     ['macaoEndorsementTotalEntries', t('fields.endorsementEntries'), 'number', false, null, t('hints.totalEntries')],
     ['notes', t('fields.notes'), 'textarea'],
   ];
+  const tripLink = tripId ? [] : [['linkTripId', t('trip.link'), 'trip']];
   if (kind === 'permitStays') {
     const destination = record?.destination ?? 'hongKong';
     return [
@@ -407,13 +444,14 @@ function fieldsFor(record = editing) {
       ['exitDate', t('fields.exitDate'), 'date'],
       ['exitPort', t('fields.exitPort'), 'select', false, portOptions(destination)],
       ['exitPortOther', t('fields.otherPort'), 'text', false],
+      ...tripLink,
       ['notes', t('fields.notes'), 'textarea'],
     ];
   }
   const passport = ['passportId', t('fields.travelPassport'), 'select', true, passportOptions];
   const visaOptions = [
     ...window.visaCrossingModes.map(mode => [`${VISA_MODE_PREFIX}${mode}`, t(`values.${mode}`)]),
-    ...data.visas.map(v => [v.id, `${visaLabel(v)} · ${passportLabel(data.passports.find(p => p.id === v.passportId))}`]),
+    ...data.visas.map(v => [v.id, visaLabel(v)]),
   ];
   const visa = ['visaSelection', t('fields.visaId'), 'select', false, visaOptions, t('hints.visaId')];
   const notes = ['notes', t('fields.notes'), 'textarea'];
@@ -422,7 +460,7 @@ function fieldsFor(record = editing) {
     ['entryLocation', t('fields.entryLocation'), 'text', true], ['exitLocation', t('fields.exitLocation'), 'text'],
     ['entryDate', t('fields.entryDate'), 'date', true], ['exitDate', t('fields.exitDate'), 'date', false, null, t('hints.exitDate')],
     ['stayDaysOverride', t('fields.stayDaysOverride'), 'number', false, null, t('hints.stayDaysOverride')],
-    visa, notes,
+    visa, ...tripLink, notes,
   ];
 
   return [
@@ -431,7 +469,7 @@ function fieldsFor(record = editing) {
     ['departurePlace', t('fields.departurePlace'), 'text'],
     ['arrivalPlace', t('fields.arrivalPlace'), 'text'],
     ['crossingDate', t('fields.crossingDate'), 'date', true],
-    passport, visa, notes,
+    passport, visa, ...tripLink, notes,
     ...(editing ? [] : [
       ['returnSection', t('fields.returnSection'), 'section'],
       ['returnDate', t('fields.returnDate'), 'date', false, null, t('hints.returnDate')],
@@ -442,12 +480,14 @@ function fieldsFor(record = editing) {
 }
 
 function openEditor(record = null, defaults = {}) {
-  if (busy || loading || !data) return;
+  if (busy || loading || !data || !canEdit()) return;
   if (kind === 'permitStays' && !data.permits.length) { errorAt('error', t('messages.needPermit')); return; }
   if (!['passports', 'permits', 'permitStays'].includes(kind) && !data.passports.length) { errorAt('error', t('messages.needPassport')); return; }
   editing = record;
-  renderEditor(record ?? defaults);
+  availableTrips = null;
+  renderEditor(record ?? (tripId ? tripDefaults() : defaults));
   $('editor').showModal();
+  $('editor-title').focus();
 }
 
 function editorValue(record, key) {
@@ -677,7 +717,8 @@ function renderEditor(record) {
   $('editor-title').textContent = t(`${editing ? 'edit' : 'add'}.${kind}`);
   const fields = fieldsFor(record).map(([key, label, type, required, options, hint, max]) => {
     const wide = type === 'textarea' || key === 'applicationId' || key === 'returnDate' ||
-      (legacyStayEditor() && key === 'passportId');
+      (type === 'trip' && kind === 'permitStays') ||
+      (legacyStayEditor() && (key === 'passportId' || (key === 'stayDaysOverride' && !tripId)));
     if (type === 'section') {
       const section = el('div', null, 'field wide form-section');
       section.append(el('h3', label));
@@ -687,6 +728,10 @@ function renderEditor(record) {
     field.dataset.key = key;
     const caption = el('label', `${label}${required ? ' *' : ''}`, 'trek-label');
     caption.htmlFor = `field-${key}`;
+    if (type === 'trip') {
+      renderTripLink(field, caption, editorValue(record, key));
+      return field;
+    }
     if (type === 'region') {
       renderRegionPicker(field, caption, key, label, editorValue(record, key));
       return field;
@@ -767,7 +812,7 @@ function setBusy(value) {
 }
 $('record-form').addEventListener('submit', async event => {
   event.preventDefault();
-  if (busy) return;
+  if (busy || !canEdit()) return;
   const body = Object.fromEntries(new FormData($('record-form')));
   for (const [key, , type] of fieldsFor()) if (type === 'number') body[key] = body[key] === '' ? null : Number(body[key]);
   if (kind === 'stays') {
@@ -791,6 +836,9 @@ $('record-form').addEventListener('submit', async event => {
     }
   }
   if (editing) body.id = editing.id;
+  if (editing && !tripId && ['stays', 'permitStays'].includes(kind)) {
+    body.previousTripId = editing.tripId ?? null;
+  }
   if (kind === 'applications' && editing) {
     const visa = data.visas.find(v => v.applicationId === editing.id);
     if (visa && (body.status !== 'approved' || body.passportId !== visa.passportId || body.destination.trim() !== visa.destination)) {
@@ -810,28 +858,45 @@ $('record-form').addEventListener('submit', async event => {
   let saveError;
   try {
     const endpoint = kind === 'permitStays' ? 'permit-stays' : kind;
-    const result = await invoke(`/${endpoint}/save`, { method: 'POST', body });
+    const path = scopedPath(`/${endpoint}/save`);
+    const version = loadVersion;
+    let result = await invoke(path, { method: 'POST', body });
+    if (result.confirmLink) {
+      if (version !== loadVersion) return;
+      const confirmed = await confirmTripLink(result.confirmLink);
+      if (!confirmed || version !== loadVersion) return;
+      result = await invoke(path, { method: 'POST', body: { ...body, confirmLink: result.confirmLink } });
+      if (result.confirmLink) throw new Error(t('errors.linkChanged'));
+    }
     $('editor').close();
     trek.notify('success', t(result?.returnId ? 'messages.crossingsSaved' : 'messages.saved'));
     await load();
   } catch (error) {
-    saveError = error;
+    if (tripId && error.code === 403) {
+      clearTripView();
+      await load();
+      if (data) errorAt('error', error.message);
+    } else saveError = 'previousTripId' in body && error.code === 409 ? new Error(t('errors.tripLinkConflict')) : error;
   } finally {
     setBusy(false);
     if (saveError) errorAt('form-error', t('messages.saveFailed', { message: saveError.message }));
   }
 });
 async function deleteRecord(recordKind, record) {
-  if (busy) return;
+  if (busy || !canEdit()) return;
+  const version = loadVersion;
   busy = true;
   try {
     const confirmed = await trek.confirm({ title: t(`delete.${recordKind}`), message: t('actions.confirmDelete'), confirmLabel: t('actions.deleteRecord'), cancelLabel: t('actions.keep'), danger: true });
-    if (!confirmed) return;
+    if (!confirmed || version !== loadVersion) return;
     const endpoint = recordKind === 'permitStays' ? 'permit-stays' : recordKind;
-    await invoke(`/${endpoint}?id=${encodeURIComponent(record.id)}`, { method: 'DELETE' });
+    await invoke(scopedPath(`/${endpoint}?id=${encodeURIComponent(record.id)}`), { method: 'DELETE' });
     trek.notify('success', t('messages.deleted'));
     await load();
-  } catch (error) { errorAt('error', error.message); }
+  } catch (error) {
+    if (tripId && error.code === 403) { clearTripView(); await load(); }
+    if (data) errorAt('error', error.message);
+  }
   finally { busy = false; }
 }
 function resetCrossingSearch() {
@@ -856,16 +921,25 @@ $('tabs').addEventListener('keydown', event => {
 $('add').addEventListener('click', () => openEditor());
 $('retry').addEventListener('click', load);
 $('reveal').addEventListener('change', () => { if (data) render(); });
-$('toggle-crossing-search').addEventListener('click', () => {
+function toggleCrossingSearch() {
   if (crossingSearchOpen) resetCrossingSearch();
   else crossingSearchOpen = true;
   renderRecords();
   $(crossingSearchOpen ? 'crossing-search' : 'toggle-crossing-search').focus();
+}
+$('toggle-crossing-search').addEventListener('click', toggleCrossingSearch);
+$('crossing-search').addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.isComposing) return;
+  event.preventDefault();
+  event.stopPropagation();
+  toggleCrossingSearch();
 });
 $('crossing-search').addEventListener('input', renderRecords);
 for (const key of ['close', 'cancel']) $(key).addEventListener('click', () => { if (!busy) $('editor').close(); });
 $('editor').addEventListener('cancel', event => { if (busy) event.preventDefault(); });
-window.addEventListener('focus', () => { if (data && data.today !== localDate() && !$('editor').open && !busy) load(); });
+window.addEventListener('focus', () => {
+  if (data && data.today !== localDate() && !$('editor').open && !$('trip-settings').open && !busy) load();
+});
 function applyLanguage(locale) {
   const next = resolveLanguage(locale);
   const changed = next !== language;
@@ -882,11 +956,22 @@ function applyLanguage(locale) {
 
   }
   if ($('editor').open && !busy && editorLanguage !== language) renderEditor(Object.fromEntries(new FormData($('record-form'))));
+  if ($('trip-settings').open && !busy && changed) renderSettings();
   if (data) render();
-  else renderNotice();
+  else { setTripHeading(); renderNotice(); }
 }
+initTripControls();
 applyLanguage('en');
 trek.onContext(context => {
+  const next = context.viewport?.surface === 'trip-tab' ? String(context.tripId ?? '') || 'invalid' : null;
+  const reload = !initialized || tripId !== next || contextUser !== context.userId;
+  if (reload) {
+    tripId = next;
+    tripOwner = null;
+    contextUser = context.userId;
+    kind = 'passports';
+    clearTripView();
+  }
   applyLanguage(context.locale);
-  if (!initialized) { initialized = true; load(); }
+  if (reload) { initialized = true; load(); }
 });

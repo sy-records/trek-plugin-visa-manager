@@ -23,9 +23,9 @@ npm run validate --prefix plugins/visa-manager
 npm run pack --prefix plugins/visa-manager
 ```
 
-生成 `plugins/visa-manager/visa-manager.zip`。在已设置 `TREK_PLUGINS_ENABLED=1` 的实例中，打开 **管理面板 → 插件 → 上传插件**，上传安装包，启用并确认两项权限，随后从导航中的 **Passports & Visas** 打开。
+生成 `plugins/visa-manager/visa-manager.zip`。在已设置 `TREK_PLUGINS_ENABLED=1` 的实例中，打开 **管理面板 → 插件 → 上传插件**，上传安装包，启用并确认三项权限，随后从导航中的 **Passports & Visas** 打开。
 
-安装包包含构建后的静态页面和服务端 JavaScript，运行时由宿主注入 SDK；SDK 仅为开发依赖，不随插件服务端打包。
+`npm run pack` 将本地样式和脚本嵌入安装包的 `client/index.html`，确保 WebKit 在 TREK 的沙箱中可以加载完整界面。开发时仍可分文件编辑。服务端 SDK 由宿主在运行时提供。
 
 ### 测试港澳通行证开关
 
@@ -82,3 +82,5 @@ node plugins/visa-manager/test/browser-smoke.cjs
 ```
 
 浏览器检查会将插件复制到临时目录，使用独立数据库，覆盖语言回退与切换、表单保存、新旧护照关联、获批与拒签结果、生成关联签证、不同出入境地点、取消删除、持久化及手机布局。
+
+如果在 Chrome 设备模式下只有插件缩在左上角，先检查 [Chromium 的 iframe 缩放问题](https://issues.chromium.org/issues/590532657)。在设备工具栏选择「自适应」，保留手机视口尺寸，通过「⋮ → 添加设备像素比」将 DPR 设为当前显示器的值（例如 Retina 屏幕通常为 2），然后刷新页面。可在关闭设备模式、页面缩放为 100% 时用 `window.devicePixelRatio` 查看该值。

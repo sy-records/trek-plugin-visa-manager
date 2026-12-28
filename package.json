@@ -1,6 +1,6 @@
 {
   "name": "trek-plugin-visa-manager",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "private": true,
   "type": "commonjs",
   "description": "TREK page plugin for personal passports, visas, visa applications and border crossings.",
@@ -10,7 +10,7 @@
     "dev": "npm run build && node scripts/dev.mjs",
     "test": "node --test test/*.test.cjs",
     "validate": "npm run build && trek-plugin validate .",
-    "pack": "npm run build && trek-plugin pack . --out visa-manager.zip"
+    "pack": "npm run build && node scripts/pack.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.1",

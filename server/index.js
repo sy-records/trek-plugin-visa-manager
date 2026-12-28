@@ -3,6 +3,7 @@
 const { randomUUID } = require('node:crypto');
 const { InputError, id, date, validate, summarize, summarizePermits, normalizeRecord, PERMIT_DESTINATIONS } = require('./domain');
 const { createTranslator, errorMessage } = require('./i18n');
+const trips = require('./trips');
 const TABLES = { passports: 'passports', visas: 'visas', stays: 'stays', applications: 'applications', permits: 'permits', permitStays: 'permit_stays' };
 const schema = `
 CREATE TABLE IF NOT EXISTS passports (
@@ -53,9 +54,15 @@ function json(body, status = 200) {
   return { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, body: JSON.stringify(body) };
 }
 
-async function readData(userId, ctx) {
-  const { results } = await ctx.db.tx(Object.values(TABLES).map(table => ({ sql: `SELECT id, data FROM ${table} WHERE user_id = ? ORDER BY rowid DESC`, args: [userId] })));
-  return Object.fromEntries(Object.keys(TABLES).map((key, i) => [key, results[i].rows.map(row => (normalizeRecord({ ...JSON.parse(row.data), id: row.id })))]));
+async function readData(userId, ctx, scope) {
+  const queries = Object.entries(TABLES).map(([kind, table]) => scope
+    ? trips.readQuery(scope, kind, table)
+    : { sql: `SELECT id, data FROM ${table} WHERE user_id = ? ORDER BY rowid DESC`, args: [userId] });
+  if (scope) queries.push(...trips.grantQueries(scope));
+  const { results } = await ctx.db.tx(queries);
+  const data = Object.fromEntries(Object.keys(TABLES).map((key, i) => [key, results[i].rows.map(row => normalizeRecord({ ...JSON.parse(row.data), id: row.id }))]));
+  if (scope) trips.filter(data, scope, results.at(-1));
+  return data;
 }
 
 function route(method, path, handler) {
@@ -65,6 +72,11 @@ function route(method, path, handler) {
     try {
       if ((path.startsWith('/permits') || path.startsWith('/permit-stays')) && ctx.config?.hong_kong_macau_enabled !== true) {
         throw new InputError('errors.featureDisabled', {}, 403);
+      }
+      if (path.startsWith('/trip/') || req.query?.tripId !== undefined || req.query?.ownerId !== undefined) {
+        if (!['/records', '/stays/save', '/stays', '/permit-stays/save', '/permit-stays', '/trip/documents', '/trip/share'].includes(path)) trips.denied();
+        const scope = await trips.scope({ ...req, method }, ctx);
+        return await handler(req, ctx, scope.owner, scope);
       }
       return await handler(req, ctx, req.user.id);
     }
@@ -76,14 +88,26 @@ function route(method, path, handler) {
   } };
 }
 
-async function save(kind, req, ctx, userId) {
+async function previousRows(ctx, scope, kind, userId, recordId) {
+  const table = TABLES[kind];
+  if (!scope) return ctx.db.query(`SELECT data FROM ${table} WHERE user_id = ? AND id = ?`, userId, recordId);
+  const { sql, args } = trips.readQuery(scope, kind, table);
+  const rows = await ctx.db.query(`SELECT data FROM (${sql}) WHERE id = ?`, ...args, recordId);
+  if (!rows.length) trips.denied();
+  return rows;
+}
+
+async function save(kind, req, ctx, userId, scope) {
   const updating = req.body?.id != null;
   const recordId = updating ? id(req.body.id, 'fields.recordId') : randomUUID();
   let legacyStay = false;
+  let tripId = scope?.tripId;
   if (kind === 'stays' && updating) {
-    const rows = await ctx.db.query('SELECT data FROM stays WHERE user_id = ? AND id = ?', userId, recordId);
+    const rows = await previousRows(ctx, scope, kind, userId, recordId);
     if (!rows.length) throw new InputError('errors.missingReference', {}, 404);
-    legacyStay = !JSON.parse(rows[0].data).crossingDate;
+    const original = JSON.parse(rows[0].data);
+    legacyStay = !original.crossingDate;
+    tripId ??= original.tripId;
   }
   const { returnCrossing, ...record } = validate(kind, req.body, { legacyStay });
   if (kind === 'permits') {
@@ -98,12 +122,14 @@ async function save(kind, req, ctx, userId) {
     }));
   }
   if (kind === 'permitStays') {
-    const permitRows = await ctx.db.query('SELECT data FROM permits WHERE user_id = ? AND id = ?', userId, record.permitId);
+    const permitRows = await previousRows(ctx, scope, 'permits', userId, record.permitId);
     if (!permitRows.length) throw new InputError('errors.missingReference', {}, 404);
     const permit = JSON.parse(permitRows[0].data);
     const currentEndorsement = permit.endorsements?.[record.destination];
-    const rows = updating ? await ctx.db.query('SELECT data FROM permit_stays WHERE user_id = ? AND id = ?', userId, recordId) : [];
+    const rows = updating ? await previousRows(ctx, scope, kind, userId, recordId) : [];
+    if (updating && !rows.length) throw new InputError('errors.missingReference', {}, 404);
     const previous = rows[0] ? JSON.parse(rows[0].data) : null;
+    tripId ??= previous?.tripId;
     const sameLink = previous?.permitId === record.permitId && previous?.destination === record.destination;
     const keepLink = sameLink && previous.endorsementId && currentEndorsement?.id === previous.endorsementId;
     const withinValidity = currentEndorsement && record.entryDate >= currentEndorsement.validFrom && record.entryDate <= currentEndorsement.validUntil;
@@ -111,6 +137,35 @@ async function save(kind, req, ctx, userId) {
   }
   const references = [];
   const refArgs = [];
+  const crossing = kind === 'stays' || kind === 'permitStays';
+  const { linkTripId, previousTripId } = req.body;
+  if (scope) trips.guard(scope, kind, updating, record, references, refArgs);
+  if (!scope && updating && crossing) {
+    // Check the original link on both requests, then guard the write itself.
+    // Older clients that omit both fields leave the current link untouched.
+    if ((linkTripId != null || previousTripId !== undefined) && (previousTripId ?? null) !== (tripId ?? null)) {
+      throw new InputError('errors.tripLinkConflict', {}, 409);
+    }
+    references.push("json_extract(data, '$.tripId') IS ?");
+    refArgs.push(tripId ?? null);
+  }
+  let link;
+  // Only the personal editor can move a crossing. A missing picker (e.g. a
+  // failed trip list request) is distinct from explicitly choosing no trip.
+  if (linkTripId != null) {
+    if (scope || !crossing) trips.denied();
+    if (linkTripId === '') {
+      tripId = undefined;
+    } else if (!tripId || (linkTripId !== tripId && linkTripId !== String(tripId))) {
+      link = await trips.prepareLink(req, ctx, record, references, refArgs);
+      if (link.confirmLink) return json(link);
+      tripId = link.tripId;
+    }
+  }
+  if (tripId) {
+    record.tripId = tripId;
+    if (returnCrossing) returnCrossing.tripId = tripId;
+  }
   if (['visas', 'stays', 'applications'].includes(kind)) {
     references.push('EXISTS (SELECT 1 FROM passports WHERE user_id = ? AND id = ?)');
     refArgs.push(userId, record.passportId);
@@ -139,11 +194,14 @@ async function save(kind, req, ctx, userId) {
   if (['visas', 'stays', 'applications'].includes(kind)) { columns.push('passport_id'); values.push(record.passportId); }
   if (kind === 'stays') { columns.push('visa_id'); values.push(record.visaId); }
   if (kind === 'permitStays') { columns.push('permit_id'); values.push(record.permitId); }
+  const write = (sql, ...args) => link
+    ? trips.saveCrossing(ctx, userId, link, sql, args)
+    : ctx.db.exec(sql, ...args);
   if (returnCrossing) {
     const returnId = randomUUID();
     // Both rows share the same passport. The guard also checks the outbound visa.
     // Inserting both in one statement keeps the return from being saved on its own.
-    const result = await ctx.db.exec(
+    const result = await write(
       `INSERT INTO stays (data, passport_id, visa_id, user_id, id)
        SELECT data, ?, visa_id, ?, id
        FROM (SELECT ? AS data, ? AS visa_id, ? AS id UNION ALL SELECT ?, NULL, ?)
@@ -151,13 +209,15 @@ async function save(kind, req, ctx, userId) {
       record.passportId, userId, JSON.stringify(record), record.visaId, recordId,
       JSON.stringify(returnCrossing), returnId, ...refArgs,
     );
+    if ((scope || link) && result.changes !== 2) trips.denied();
     if (result.changes !== 2) throw new InputError('errors.missingReference', {}, 404);
     return json({ id: recordId, returnId }, 201);
   }
   const result = updating
-    ? await ctx.db.exec(`UPDATE ${TABLES[kind]} SET ${columns.map(col => `${col} = ?`).join(', ')} WHERE user_id = ? AND id = ? AND ${guard}`, ...values, userId, recordId, ...refArgs)
-    : await ctx.db.exec(`INSERT INTO ${TABLES[kind]} (${columns.join(', ')}, user_id, id) SELECT ${columns.map(() => '?').join(', ')}, ?, ? WHERE ${guard}`, ...values, userId, recordId, ...refArgs);
+    ? await write(`UPDATE ${TABLES[kind]} SET ${columns.map(col => `${col} = ?`).join(', ')} WHERE user_id = ? AND id = ? AND ${guard}`, ...values, userId, recordId, ...refArgs)
+    : await write(`INSERT INTO ${TABLES[kind]} (${columns.join(', ')}, user_id, id) SELECT ${columns.map(() => '?').join(', ')}, ?, ? WHERE ${guard}`, ...values, userId, recordId, ...refArgs);
   if (!result.changes) {
+    if (scope || link) trips.denied();
     if (kind === 'applications' && updating) {
       const existing = await ctx.db.query('SELECT id FROM applications WHERE user_id = ? AND id = ?', userId, recordId);
       if (existing.length) throw new InputError('errors.applicationLinked', {}, 409);
@@ -167,10 +227,11 @@ async function save(kind, req, ctx, userId) {
   return json({ id: recordId }, updating ? 200 : 201);
 }
 
-async function remove(kind, req, ctx, userId) {
+async function remove(kind, req, ctx, userId, scope) {
   const recordId = id(req.query?.id, 'fields.recordId');
   const conditions = [];
   const args = [userId, recordId];
+  if (scope) trips.guard(scope, kind, true, null, conditions, args);
   const dependents = kind === 'passports' ? [['visas', 'passport_id'], ['stays', 'passport_id'], ['applications', 'passport_id']] : kind === 'visas' ? [['stays', 'visa_id']] : kind === 'permits' ? [['permit_stays', 'permit_id']] : [];
   for (const [table, column] of dependents) {
     conditions.push(`NOT EXISTS (SELECT 1 FROM ${table} WHERE user_id = ? AND ${column} = ?)`);
@@ -180,8 +241,17 @@ async function remove(kind, req, ctx, userId) {
     conditions.push("NOT EXISTS (SELECT 1 FROM visas WHERE user_id = ? AND json_extract(data, '$.applicationId') = ?)");
     args.push(userId, recordId);
   }
-  const result = await ctx.db.exec(`DELETE FROM ${TABLES[kind]} WHERE user_id = ? AND id = ?${conditions.length ? ` AND ${conditions.join(' AND ')}` : ''}`, ...args);
+  const sql = `DELETE FROM ${TABLES[kind]} WHERE user_id = ? AND id = ?${conditions.length ? ` AND ${conditions.join(' AND ')}` : ''}`;
+  // Clean up selections only if the original document really was removed.
+  const result = ['passports', 'visas', 'permits'].includes(kind)
+    ? (await ctx.db.tx([{ sql, args }, {
+      sql: `DELETE FROM trip_documents WHERE user_id = ? AND kind = ? AND document_id = ?
+        AND NOT EXISTS (SELECT 1 FROM ${TABLES[kind]} WHERE user_id = ? AND id = ?)`,
+      args: [userId, kind, recordId, userId, recordId],
+    }])).results[0]
+    : await ctx.db.exec(sql, ...args);
   if (!result.changes) {
+    if (scope) trips.denied();
     const rows = await ctx.db.query(`SELECT id FROM ${TABLES[kind]} WHERE user_id = ? AND id = ?`, userId, recordId);
     if (rows.length) throw new InputError('errors.linkedRecords', {}, 409);
     throw new InputError('errors.notFound', {}, 404);
@@ -194,26 +264,46 @@ module.exports = {
     await ctx.db.migrate('001_personal_documents', schema);
     await ctx.db.migrate('002_visa_applications', applicationSchema);
     await ctx.db.migrate('003_hong_kong_macao_permits', permitSchema);
+    await ctx.db.migrate('004_trip_documents', trips.schema);
   },
   routes: [
-    route('GET', '/records', async (req, ctx, userId) => {
+    route('GET', '/trips', async (_req, ctx) => json({ trips: await trips.listMine(ctx) })),
+    route('POST', '/trip/documents', async (req, ctx, _userId, scope) => {
+      await trips.selectDocuments(req.body, ctx, scope);
+      return json({ saved: true });
+    }),
+    route('POST', '/trip/share', async (req, ctx, _userId, scope) => {
+      await trips.share(req.body, ctx, scope);
+      return json({ saved: true });
+    }),
+    route('GET', '/records', async (req, ctx, userId, scope) => {
       // The client supplies its local calendar date. It affects display calculations only.
       const today = date(req.query?.today ?? new Date().toISOString().slice(0, 10), 'fields.today', true);
-      const data = await readData(userId, ctx);
+      const data = await readData(userId, ctx, scope);
       const enabled = ctx.config?.hong_kong_macau_enabled === true;
       return json({
         ...summarize(data, today),
+        trip: data.trip,
         hongKongMacaoEnabled: enabled,
         ...(enabled ? summarizePermits(data, today) : { permits: [], permitStays: [] }),
       });
     }),
     ...Object.keys(TABLES).flatMap(kind => [
-      route('POST', `/${kind === 'permitStays' ? 'permit-stays' : kind}/save`, (req, ctx, userId) => save(kind, req, ctx, userId)),
-      route('DELETE', `/${kind === 'permitStays' ? 'permit-stays' : kind}`, (req, ctx, userId) => remove(kind, req, ctx, userId)),
+      route('POST', `/${kind === 'permitStays' ? 'permit-stays' : kind}/save`, (req, ctx, userId, scope) => save(kind, req, ctx, userId, scope)),
+      route('DELETE', `/${kind === 'permitStays' ? 'permit-stays' : kind}`, (req, ctx, userId, scope) => remove(kind, req, ctx, userId, scope)),
     ]),
   ],
-  async exportUserData({ userId }, ctx) { return readData(userId, ctx); },
+  async exportUserData({ userId }, ctx) {
+    const data = await readData(userId, ctx);
+    data.tripDocuments = await ctx.db.query('SELECT trip_id, kind, document_id FROM trip_documents WHERE user_id = ?', userId);
+    data.tripShares = await ctx.db.query('SELECT * FROM trip_shares WHERE user_id = ? OR member_id = ?', userId, userId);
+    return data;
+  },
   async deleteUserData({ userId }, ctx) {
-    await ctx.db.tx(['permit_stays', 'permits', 'stays', 'visas', 'applications', 'passports'].map(table => ({ sql: `DELETE FROM ${table} WHERE user_id = ?`, args: [userId] })));
+    await ctx.db.tx([
+      { sql: 'DELETE FROM trip_shares WHERE user_id = ? OR member_id = ?', args: [userId, userId] },
+      ...['trip_documents', 'permit_stays', 'permits', 'stays', 'visas', 'applications', 'passports']
+        .map(table => ({ sql: `DELETE FROM ${table} WHERE user_id = ?`, args: [userId] })),
+    ]);
   },
 };

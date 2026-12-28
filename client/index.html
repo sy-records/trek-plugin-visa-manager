@@ -11,6 +11,13 @@
   <main class="page trek-scroll trek-page-enter">
     <header class="heading">
       <div><p class="eyebrow" data-i18n="page.eyebrow">PERSONAL TRAVEL DOCUMENTS</p><h1 data-i18n="page.title">Passports &amp; Visas</h1><p class="trek-muted" data-i18n="page.subtitle">Keep every passport. Connect every journey.</p></div>
+      <div id="trip-bar" class="trek-cluster" hidden>
+        <button type="button" id="choose-documents" class="trek-btn trek-btn--secondary" data-i18n="trip.choose">Choose documents</button>
+        <button type="button" id="share" class="trek-btn trek-btn--primary" data-i18n="trip.share">Sharing</button>
+        <span class="trip-picker">
+          <select id="trip-owner" class="trek-select" data-trek-native aria-label="Document owner" data-i18n-aria="trip.view"></select>
+        </span>
+      </div>
     </header>
     <section id="overview" class="overview" aria-label="Travel document overview" data-i18n-aria="page.overview"></section>
     <section class="trek-glass content">
@@ -25,15 +32,23 @@
         </div>
         <div class="trek-cluster actions">
           <label class="reveal trek-muted"><input type="checkbox" id="reveal"> <span data-i18n="page.reveal">Show ID Number</span></label>
-          <div class="trek-cluster">
-            <button id="toggle-crossing-search" class="trek-btn trek-btn--secondary" type="button" hidden disabled
-              aria-label="Search records" data-i18n-aria="search.toggle" aria-controls="crossing-search" aria-expanded="false">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          <div class="trek-cluster record-tools">
+            <div id="crossing-filter" hidden>
+              <input id="crossing-search" class="trek-input" type="search" autocomplete="off"
+                aria-controls="record-results" hidden disabled>
+              <button id="toggle-crossing-search" class="trek-btn trek-btn--secondary" type="button" disabled
+                aria-label="Search records" aria-controls="crossing-search" aria-expanded="false">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" aria-hidden="true" focusable="false">
+                  <path d="M6 6l12 12M18 6 6 18"/>
+                </svg>
+              </button>
+              <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                 stroke-linecap="round" aria-hidden="true" focusable="false">
                 <circle cx="11" cy="11" r="7"/>
                 <path d="m16 16 4 4"/>
               </svg>
-            </button>
+            </div>
             <button id="add" class="trek-btn trek-btn--primary" disabled data-i18n="actions.add">Add</button>
           </div>
         </div>
@@ -42,22 +57,37 @@
       <button id="retry" class="trek-btn trek-btn--secondary" type="button" data-i18n="page.retry" hidden>Retry</button>
       <p id="notice" class="trek-muted" role="status" data-i18n="page.connecting">Connecting to TREK…</p>
       <div id="records" role="tabpanel" aria-labelledby="tab-passports" aria-busy="true">
-        <input id="crossing-search" class="trek-input" type="search" autocomplete="off"
-          placeholder="Search by country or region" aria-label="Search by country or region"
-          aria-controls="record-results" hidden disabled>
         <div id="record-results"></div>
       </div>
     </section>
   </main>
   <dialog id="editor" aria-labelledby="editor-title">
     <form id="record-form">
-      <header class="dialog-heading"><div><p class="eyebrow" data-i18n="editor.eyebrow">TRAVEL DOCUMENTS</p><h2 id="editor-title" tabindex="-1" autofocus></h2></div><button id="close" type="button" class="trek-btn trek-btn--ghost" aria-label="Close editor" data-i18n="editor.close" data-i18n-aria="editor.closeLabel">Close</button></header>
+      <header class="dialog-heading"><div><p class="eyebrow" data-i18n="editor.eyebrow">TRAVEL DOCUMENTS</p><h2 id="editor-title" tabindex="-1"></h2></div><button id="close" type="button" class="trek-btn trek-btn--ghost" aria-label="Close editor" data-i18n="editor.close" data-i18n-aria="editor.closeLabel">Close</button></header>
       <div id="fields" class="fields"></div>
       <p id="form-error" class="error" role="alert" hidden></p>
       <footer class="dialog-actions"><button id="cancel" type="button" class="trek-btn trek-btn--secondary" data-i18n="editor.cancel">Cancel</button><button id="save" type="submit" class="trek-btn trek-btn--primary">Save record</button></footer>
     </form>
   </dialog>
+  <dialog id="trip-settings" aria-labelledby="settings-title">
+    <form id="settings-form">
+      <header class="dialog-heading">
+        <div><p class="eyebrow" id="settings-trip"></p><h2 id="settings-title"></h2></div>
+        <button type="button" id="settings-close" class="trek-btn trek-btn--ghost" data-i18n="editor.close">Close</button>
+      </header>
+      <p class="trek-muted" id="settings-info"></p>
+      <div id="settings-list"></div>
+      <p id="settings-error" class="error" role="alert" hidden></p>
+      <footer class="dialog-actions">
+        <button type="button" id="settings-personal" class="trek-btn trek-btn--ghost" hidden data-i18n="trip.personal">Open Passports &amp; Visas</button>
+        <button type="button" id="settings-retry" class="trek-btn trek-btn--secondary" hidden data-i18n="page.retry">Retry</button>
+        <button type="button" id="settings-cancel" class="trek-btn trek-btn--secondary" data-i18n="editor.cancel">Cancel</button>
+        <button type="submit" id="settings-save" class="trek-btn trek-btn--primary" data-i18n="trip.save">Save changes</button>
+      </footer>
+    </form>
+  </dialog>
   <script src="./ui.js"></script>
+  <script src="./trip.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

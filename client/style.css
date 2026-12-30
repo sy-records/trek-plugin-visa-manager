@@ -16,10 +16,58 @@ p { margin: 6px 0; }
 .tab[aria-selected="true"] { background: var(--bg-card); color: var(--text-primary); box-shadow: var(--shadow-sm); font-weight: 600; }
 .reveal { display: flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; }
 #notice { font-size: 12px; margin-bottom: 16px; }
-#toggle-crossing-search { width: 36px; height: 36px; padding: 0; }
-#toggle-crossing-search[hidden] { display: none; }
-#toggle-crossing-search[aria-expanded="true"] { background: var(--bg-tertiary); }
-#crossing-search { max-width: 440px; margin-bottom: 16px; }
+.record-tools { flex-wrap: nowrap; min-width: 0; }
+/* Reserve the same toolbar space before and after opening search. */
+.toolbar:has(#crossing-filter:not([hidden])) { flex-wrap: wrap; }
+.actions:has(#crossing-filter:not([hidden])) {
+  container-type: inline-size;
+  flex: 1 0 100%;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+}
+#add { flex: none; }
+#crossing-filter {
+  --search-size: 36px;
+  position: relative;
+  width: var(--search-size);
+  height: var(--search-size);
+  min-width: 0;
+}
+#crossing-filter .search-icon {
+  position: absolute;
+  top: 50%;
+  inset-inline-start: calc((var(--search-size) - 16px) / 2);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+#toggle-crossing-search {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  width: var(--search-size);
+  height: 100%;
+  padding: 0;
+}
+#toggle-crossing-search:disabled + .search-icon { opacity: .5; }
+#toggle-crossing-search[aria-expanded="false"] svg { display: none; }
+#toggle-crossing-search[aria-expanded="true"] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+#toggle-crossing-search[aria-expanded="true"]:hover { color: var(--text-primary); }
+#crossing-search { height: 100%; padding-inline: 36px var(--search-size); border-radius: 12px; }
+#crossing-search::-webkit-search-cancel-button { display: none; }
+/* The kit already draws a focus ring on the input. */
+@media (forced-colors: none) {
+  #crossing-search:focus-visible { outline: none; }
+}
+#crossing-search:not([hidden]) ~ .search-icon { inset-inline-start: 12px; color: var(--text-muted); }
+#crossing-filter:has([aria-expanded="true"]) { width: 284px; min-width: 88px; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-reduce-motion]) #crossing-filter:has([aria-expanded="true"]) { transition: width .16s ease-out; }
+}
 .record-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .record { padding: 20px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .record-header { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
@@ -30,6 +78,9 @@ p { margin: 6px 0; }
 .details dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .detail-wide { grid-column: 1 / -1; }
 .record-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border-secondary); }
+.record-actions:has(.open-trip) { flex-wrap: wrap; }
+.open-trip { margin-inline-end: auto; }
+#records[aria-busy="true"] .open-trip { display: none; }
 .application-record .record-header { padding-bottom: 12px; border-bottom: 1px solid var(--border-secondary); }
 .application-record .details { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
 .application-record .record-actions { flex-wrap: wrap; }
@@ -48,6 +99,14 @@ dialog::backdrop { background: rgb(0 0 0 / .4); backdrop-filter: blur(4px); }
 .form-section h3 { margin: 0; font-size: 15px; }
 .field small { color: var(--text-muted); font-size: 11px; }
 .field input, .field select, .field textarea { width: 100%; }
+.field[data-key="visaSelection"] .trek-select-option,
+.field[data-key="linkTripId"] :is(.trek-select-option, .trek-select-value) {
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.field[data-key="linkTripId"] :is(.trek-select-option, .trek-select-value) { text-wrap: balance; }
 .region-field { position: relative; }
 .region-popup {
   position: absolute;
@@ -88,12 +147,19 @@ button:disabled { opacity: .5; cursor: wait; }
   .tabs { width: 100%; }
   .tab { flex: 1; padding: 9px 8px; }
   .actions { width: 100%; justify-content: space-between; }
+  .record-tools { margin-inline-start: auto; }
   .record-list { grid-template-columns: 1fr; }
   .fields { grid-template-columns: 1fr; }
   dialog { padding: 20px 16px; }
-  #toggle-crossing-search { width: 44px; height: 44px; }
+  #crossing-filter { --search-size: 44px; }
   #crossing-search, .region-field .trek-input { font-size: 16px; }
   .region-option { min-height: 44px; display: flex; align-items: center; }
+}
+@container (max-width: 450px) {
+  .actions:has(#crossing-search:not([hidden])) .reveal { display: none; }
+  .record-tools:has(#crossing-search:not([hidden])) { flex: 1; }
+  #crossing-filter:has([aria-expanded="true"]) { width: 100%; }
+  #crossing-search::placeholder { font-size: 14px; }
 }
 
 
@@ -106,9 +172,104 @@ button:disabled { opacity: .5; cursor: wait; }
   .tabs { flex: 0 1 auto; width: max-content; min-width: 0; justify-content: flex-start; gap: 4px; }
   .tab { flex: 0 0 auto; white-space: nowrap; font-size: clamp(12px, 1vw, 14px); padding-inline: clamp(6px, .65vw, 10px); }
   .actions { flex: 0 0 auto; gap: 8px; margin-left: auto; }
+  .actions:has(#crossing-filter:not([hidden])) { flex-basis: 300px; }
   .reveal { white-space: nowrap; }
-  #crossing-search:not([hidden]) { display: block; margin-inline-start: auto; }
 }
 
 .empty .trek-btn { margin-top: 12px; }
 #return-route:empty { display: none; }
+
+[hidden] { display: none !important; }
+.trip-page .heading { flex-wrap: wrap; margin-bottom: 20px; }
+.trip-page .heading > div { min-width: 0; overflow-wrap: anywhere; }
+.trip-page .toolbar { flex-wrap: wrap; }
+.trip-page .tabs { flex-wrap: wrap; max-width: 100%; }
+#trip-bar { flex-wrap: nowrap; max-width: 100%; }
+.trip-picker { position: relative; min-width: 0; max-width: 270px; }
+.trip-picker select {
+  display: block;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  padding-inline-end: 34px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.trip-picker::after {
+  content: "";
+  position: absolute;
+  inset-inline-end: 15px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  border: solid var(--text-secondary);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-75%) rotate(45deg);
+  pointer-events: none;
+}
+#trip-owner:disabled { cursor: default; opacity: 1; }
+#trip-settings { width: min(540px, calc(100% - 24px)); }
+#trip-settings .dialog-heading { margin-bottom: 12px; }
+#settings-trip { overflow-wrap: anywhere; }
+#settings-info { font-size: 13px; line-height: 1.65; }
+#settings-list { margin-top: 16px; }
+#settings-list fieldset { min-width: 0; padding: 0; margin: 16px 0; border: 0; }
+#settings-list legend { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+.choice {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  margin-top: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--border-primary);
+}
+.choice span { min-width: 0; overflow-wrap: anywhere; }
+.choice strong { font-weight: 500; }
+.choice small { display: block; margin-top: 4px; }
+.choice:has(input:checked), .choice:hover { background: var(--bg-tertiary); }
+.choice input { flex: none; width: 18px; height: 18px; }
+.choice.member { justify-content: space-between; font-size: 14px; }
+.choice.member .trip-picker { max-width: 55%; flex: none; }
+#settings-personal {
+  margin-inline-end: auto;
+  padding-inline: 0;
+  min-width: 0;
+  white-space: normal;
+  text-align: start;
+  text-wrap: balance;
+  line-height: 1.3;
+}
+#settings-save:disabled { cursor: default; }
+@media (max-width: 700px) {
+  .trip-page .heading { margin-bottom: 16px; }
+  #trip-bar { width: 100%; }
+  #trip-bar button { flex: 1; min-width: 0; min-height: 44px; padding: 4px 6px; white-space: normal; line-height: 1.2; }
+  #trip-bar .trip-picker { flex: 1.35; max-width: 100%; }
+  .trip-picker select { min-height: 44px; font-size: 16px; }
+  .trip-page .tabs { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .trip-page .tab { grid-column: span 2; min-height: 44px; padding: 6px 4px; font-size: 13px; }
+  .trip-page :is(#tab-permits, #tab-permitStays) { grid-column: span 3; }
+  .trip-page .actions:has(.reveal[hidden]):has(#add[hidden]):has(#crossing-filter[hidden]) { display: none; }
+  .trip-page .actions { flex-wrap: wrap; }
+  #trip-settings .dialog-actions { gap: 6px; }
+  #trip-settings .dialog-actions button { min-height: 44px; }
+  #trip-settings .dialog-actions button:not(#settings-personal) { padding-inline: 10px; }
+}
+@media (max-width: 359px) {
+  #trip-settings .dialog-actions button { font-size: 13px; }
+  #trip-settings .dialog-actions button:not(#settings-personal) { padding-inline: 6px; }
+  .record-actions:has(.open-trip) .trek-btn { padding-inline: 8px; }
+  #crossing-search::placeholder { font-size: 13px; }
+  #trip-bar { gap: 6px; }
+  #trip-bar button { padding-inline: 2px; font-size: 13px; overflow-wrap: anywhere; }
+  #trip-bar .trip-picker { min-width: min(108px, 100%); }
+  #trip-owner { padding-inline: 8px 30px; }
+  .trip-page .content { padding-inline: 10px; }
+  /* Give the longer crossing labels more space in both rows. */
+  .trip-page .tabs { grid-template-columns: repeat(4, minmax(0, 2fr)) repeat(2, minmax(0, 3fr)); }
+  .trip-page .tab { font-size: 12px; padding-inline: 1px; }
+}

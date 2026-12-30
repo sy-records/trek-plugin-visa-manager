@@ -23,9 +23,9 @@ npm run validate --prefix plugins/visa-manager
 npm run pack --prefix plugins/visa-manager
 ```
 
-This creates `plugins/visa-manager/visa-manager.zip`. In a TREK instance with `TREK_PLUGINS_ENABLED=1`, open **Admin → Plugins → Upload plugin**, upload the archive, then enable it and accept its two permissions. Open **Passports & Visas** from the navigation.
+This creates `plugins/visa-manager/visa-manager.zip`. In a TREK instance with `TREK_PLUGINS_ENABLED=1`, open **Admin → Plugins → Upload plugin**, upload the archive, then enable it and accept its three permissions. Open **Passports & Visas** from the navigation.
 
-The archive includes the built client assets and server JavaScript. The host injects the SDK at runtime; it is a development dependency and is not bundled into the plugin server.
+`npm run pack` embeds the local styles and scripts in the archive's `client/index.html` so WebKit can load the full page in TREK's sandbox. The development sources stay separate. TREK provides the server SDK at runtime.
 
 ### Testing the Hong Kong and Macao setting
 
@@ -82,3 +82,5 @@ node plugins/visa-manager/test/browser-smoke.cjs
 ```
 
 It copies the plugin into a temporary directory and uses a separate database. It checks language fallback and switching, forms, archived-passport links, approval and refusal outcomes, approval-to-visa conversion, independent entry/departure locations, confirmation cancellation, persistence and mobile layout.
+
+If only the plugin shrinks into the top-left corner in Chrome device mode, check [Chromium's iframe scaling issue](https://issues.chromium.org/issues/590532657). Select **Responsive**, keep the phone's viewport dimensions, and use **⋮ → Add device pixel ratio** to match the display's DPR (often 2 on Retina displays). Reload the page. To find the display's DPR, check `window.devicePixelRatio` with device mode off and page zoom at 100%.

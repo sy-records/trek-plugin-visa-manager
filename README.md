@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A TREK page plugin for your personal passports, visas, visa applications and border crossings. Version **1.1.2** supports TREK **>=5.0.0 <6.0.0**, using plugin API v1.
+A TREK page plugin for your personal passports, visas, visa applications and border crossings. Version **1.2.0** supports TREK **>=5.0.0 <6.0.0**, using plugin API v1. [Trip sharing](#trip-sharing) is available starting with TREK **5.3.1**.
 
 ## What it does
 
@@ -19,6 +19,20 @@ All forms use Notes rather than a separate adjustment-reason field. Adjustment r
 
 The plugin loads records when opened and after a successful create, edit or delete. A Retry button appears only when loading fails. Deletion uses TREK's shared confirmation dialog.
 
+## Trip sharing
+
+**Trip sharing requires TREK 5.3.1 or later.** On TREK 5.0.0 through 5.3.0, you can still manage personal documents and link border crossings to trips from the standalone page, but the **Passports & Visas** tab won't appear in the trip planner.
+
+After upgrading the plugin to 1.2.0, an administrator must re-enable it under **Admin → Plugins**. When prompted, review the new permission to read trips (`db:read:trips`) and select **Approve & turn on**.
+
+Open **Passports & Visas** inside a trip and choose documents from your personal archive. Select **Sharing** to grant individual trip members **Read only** or **Manage** access. Access starts private and covers this trip's selections, including later additions. Readers see masked numbers. Managers can reveal numbers and create, edit or delete the owner's trip crossings. Only the owner can change selections, original documents or sharing. Document notes and applications stay private. Crossing notes are shared with the crossing.
+
+Choose a document owner to switch views. Check the suggested trip dates before saving and clear the return date for one-way travel. Removing a selection hides its crossings in this trip while keeping them in the owner's archive. Membership and grants are checked on each request. A departing member immediately loses access. The next trip view clears grants for absent members. TREK supplies only the current roster, so leaving and rejoining between reads may preserve a grant. Choose **No access** in Sharing to revoke it permanently.
+
+Use **Link to trip** in your personal archive when creating or editing a crossing, including Hong Kong and Macao crossings. Choose a trip you own or have joined. New crossings are unlinked by default. Both legs of a new round trip use the same trip. If the destination trip needs additional documents or other members have access, review the documents and sharing permissions before saving. Canceling keeps your form open.
+
+You can open the linked trip from the crossing. Only the record owner can change the trip or select **No linked trip** in their personal archive. Each change affects only the crossing being edited. The original trip keeps its documents, sharing settings and any other leg of the journey.
+
 ## Screenshots
 
 The screenshots use demonstration data. User-entered names and notes are preserved in their original language.
@@ -31,10 +45,11 @@ The screenshots use demonstration data. User-entered names and notes are preserv
 
 | Permission | Purpose |
 | --- | --- |
+| `db:read:trips` | Read the current trip, its dates and members to validate access and offer sharing. |
 | `db:own` | Store the plugin's records in its isolated SQLite database, scoped to the authenticated TREK account. |
 | `hook:user-data` | Include these records in TREK's account data export and erase them when that account is deleted. |
 
-The plugin manages the signed-in account's own records. It does not request trip access, outbound network access, notifications or scheduled jobs. Document numbers are masked in record cards by default and are visible while editing. Data is stored in TREK's plugin database; there is no additional field-level encryption. Include that database in your instance backups and control access to the database files.
+Sharing is optional and scoped to a trip. The plugin requests no outbound network access, notifications or scheduled jobs. Document numbers are masked in record cards by default and are visible while editing. Data is stored in TREK's plugin database; there is no additional field-level encryption. Include that database in your instance backups and control access to the database files.
 
 ## Setup
 

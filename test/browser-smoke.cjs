@@ -8,27 +8,20 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
 
-// The browser renders the search field's clear control inside its own UI.
-function nativeClearPosition(input) {
-  return input.evaluate(node => {
-    const style = getComputedStyle(node);
-    const { width, height } = node.getBoundingClientRect();
-    return {
-      x: width - parseFloat(style.paddingRight) - parseFloat(style.fontSize) / 2,
-      y: height / 2,
-    };
-  });
-}
-
-async function expectSearchAligned(input, edge) {
-  const { offset, width } = await input.evaluate((node, edge) => {
+async function expectInlineSearch(input) {
+  await expect.poll(() => input.evaluate(node => {
     const field = node.getBoundingClientRect();
-    const results = node.ownerDocument.getElementById('record-results').getBoundingClientRect();
-    return { offset: Math.abs(field[edge] - results[edge]), width: field.width };
-  }, edge);
-  assert.ok(offset <= 1, `search should align with the ${edge} edge of the results (${offset}px off)`);
-  assert.ok(width <= 440, `search should be at most 440px wide (got ${width}px)`);
+    const toolbar = node.closest('.toolbar');
+    const icon = toolbar.querySelector('.search-icon').getBoundingClientRect();
+    const close = toolbar.querySelector('#toggle-crossing-search').getBoundingClientRect();
+    const add = toolbar.querySelector('#add').getBoundingClientRect();
+    return field.width > 150 && icon.left > field.left && icon.right < close.left
+      && Math.abs(close.right - field.right) < 1 && field.right < add.left
+      && Math.abs(field.top + field.height / 2 - (add.top + add.height / 2)) < 1
+      && toolbar.scrollWidth <= toolbar.clientWidth;
+  })).toBe(true);
 }
 
 (async () => {
@@ -37,7 +30,14 @@ async function expectSearchAligned(input, edge) {
   const pluginDir = path.join(scratch, 'visa-manager');
   fs.mkdirSync(pluginDir);
   for (const file of ['server', 'client', 'trek-plugin.json', 'package.json']) fs.cpSync(path.join(source, file), path.join(pluginDir, file), { recursive: true });
-  fs.writeFileSync(path.join(pluginDir, 'dev-fixtures.json'), JSON.stringify({ config: { hong_kong_macau_enabled: true } }));
+  fs.writeFileSync(path.join(pluginDir, 'dev-fixtures.json'), JSON.stringify({
+    config: { hong_kong_macau_enabled: true },
+    trips: {
+      11: { members: [1, 2], data: { id: 11, user_id: 1, title: 'Tokyo', start_date: '2027-04-01', end_date: '2027-04-10' } },
+      12: { members: [1], data: { id: 12, user_id: 1, title: 'Undated trip' } },
+    },
+    users: { 1: { id: 1, username: 'owner' }, 2: { id: 2, username: 'friend' } },
+  }));
   const localSdk = path.resolve(source, '../../plugin-sdk/dist/cli/dev.js');
   const installedSdk = path.resolve(source, 'node_modules/trek-plugin-sdk/dist/cli/dev.js');
   const sdkEntry = fs.existsSync(localSdk) ? localSdk : installedSdk;
@@ -88,6 +88,8 @@ async function expectSearchAligned(input, edge) {
     await expect(frame.locator('#refresh')).toHaveCount(0);
     await expect(frame.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
     await expect(frame.locator('#error')).toContainText('Unable to load records');
+    await expect(frame.locator('#toggle-crossing-search')).toBeDisabled();
+    await expect(frame.locator('#crossing-search')).toBeDisabled();
     await setLanguage('zh-CN');
     await expect(frame.getByRole('button', { name: '重试', exact: true })).toBeVisible();
     await setLanguage('en');
@@ -197,23 +199,33 @@ async function expectSearchAligned(input, edge) {
     await tab('出入境记录');
     const records = frame.locator('#records');
     const cards = records.locator('article');
+    const openTrip = records.getByRole('button', { name: '进入行程', exact: true });
     const editor = frame.locator('#editor');
     const formError = frame.locator('#form-error');
     const saveButton = frame.locator('#save');
     const outbound = cards.filter({ hasText: '从中国出境 → 进入日本' });
     const returnLeg = cards.filter({ hasText: '从日本出境 → 进入中国' });
     const searchToggle = frame.getByRole('button', { name: '搜索记录' });
+    const closeSearch = frame.getByRole('button', { name: '清空并收起搜索' });
     const crossingSearch = frame.getByRole('searchbox', { name: '按国家或地区搜索' });
     const departureRegion = frame.locator('#region-departureCountry');
     const arrivalRegion = frame.locator('#region-arrivalCountry');
     const visaChoice = frame.locator('#field-visaSelection');
     const visaField = frame.locator('.field[data-key="visaSelection"]');
+    const tripPicker = frame.locator('#field-linkTripId');
+    const tripField = frame.locator('.field[data-key="linkTripId"]');
     async function chooseVisa(label) {
       await visaField.getByRole('button').click();
+      const menu = visaField.getByRole('listbox');
+      await expect(menu).toBeVisible();
+      const fits = await menu.evaluate(list => list.scrollWidth <= list.clientWidth &&
+        [...list.children].every(option => option.scrollWidth <= option.clientWidth));
+      assert.ok(fits, 'visa options must fit without horizontal scrolling');
       await visaField.getByRole('option', { name: label, exact: true }).click();
     }
     const usedVisa = card => detailField(card, '使用签证').locator('dd');
     await expect(records.getByRole('heading', { name: '还没有出入境记录' })).toBeVisible();
+    await expect(openTrip).toHaveCount(0);
     await expect(crossingSearch).toBeHidden();
     await expect(searchToggle).toBeHidden();
     await records.getByRole('button', { name: '新增', exact: true }).click();
@@ -257,6 +269,7 @@ async function expectSearchAligned(input, edge) {
     await save();
     await expect(cards).toHaveCount(1);
     await expect(outbound).toContainText('上海浦东');
+    await expect(openTrip).toHaveCount(0);
     await expect(outbound).toContainText('东京羽田');
     await expect(outbound).toContainText('2026-11-01');
     await expect(usedVisa(outbound)).toHaveText('免签');
@@ -264,23 +277,29 @@ async function expectSearchAligned(input, edge) {
     await expect(searchToggle).toHaveAttribute('aria-expanded', 'false');
     await expect(crossingSearch).toBeHidden();
     await searchToggle.press('Enter');
-    await expect(searchToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(closeSearch).toHaveAttribute('aria-expanded', 'true');
     await expect(crossingSearch).toBeFocused();
     await expect(crossingSearch).toBeEnabled();
     await expect(crossingSearch).toHaveAttribute('placeholder', '按国家或地区搜索');
-    await expectSearchAligned(crossingSearch, 'right');
+    await expectInlineSearch(crossingSearch);
     await expect(records.locator('label[for="crossing-search"]')).toHaveCount(0);
     await expect(records.getByRole('button', { name: '清空搜索' })).toHaveCount(0);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await expect.poll(() => frame.locator('body').evaluate(() => window.innerWidth)).toBeLessThanOrEqual(390);
+    // Wait for the SDK preview to apply the content height after the width change.
+    await expect.poll(() => frame.locator('main').evaluate(el => el.offsetHeight <= innerHeight + 1)).toBe(true);
     await frame.locator('#add').click();
+    await expect(editor).toBeVisible();
     await chooseRegion('departureCountry', '中国', '中国 (CN)');
     await chooseRegion('arrivalCountry', 'Jap', '日本 (JP)');
-    await fill('crossingDate', '2026-11-05'); await fill('returnDate', '2026-11-04');
     await select('passportId', newId);
-    const visaId = await visaChoice.locator('option').filter({ hasText: '日本 · 旅游' }).getAttribute('value');
-    await select('visaSelection', visaId);
+    const japanVisaLabel = '日本 · 旅游 · 多次往返 · 2029-01-01';
+    const visaId = await visaChoice.locator('option').filter({ hasText: japanVisaLabel }).getAttribute('value');
+    await chooseVisa(japanVisaLabel);
+    await expect(visaField.getByRole('button')).toHaveText(japanVisaLabel);
+    await expect(visaChoice).toHaveValue(visaId);
+    await fill('crossingDate', '2026-11-05'); await fill('returnDate', '2026-11-04');
     await saveButton.click();
     await expect(formError).toContainText('返程日期不能早于');
     await expect(cards).toHaveCount(1);
@@ -320,7 +339,9 @@ async function expectSearchAligned(input, edge) {
     await save();
     await expect(cards).toHaveCount(3);
     await expect(outbound).toHaveCount(2);
-    await expect(usedVisa(outbound.filter({ hasText: '2026-11-05' }))).toContainText('日本 · 旅游');
+    const outboundWithVisa = outbound.filter({ hasText: '2026-11-05' });
+    await expect(usedVisa(outboundWithVisa)).toHaveText(japanVisaLabel);
+    await expect(detailField(outboundWithVisa, '出行护照')).toContainText('5678');
     await expect(returnLeg).toContainText('2026-11-10');
     await expect(returnLeg).toContainText('东京成田');
     await expect(returnLeg).toContainText('上海虹桥');
@@ -334,18 +355,18 @@ async function expectSearchAligned(input, edge) {
     await crossingSearch.fill('FR');
     await expect(records.getByRole('status')).toHaveText('没有符合搜索条件的出入境记录。');
     await expect(cards).toHaveCount(0);
-    await crossingSearch.click({ position: await nativeClearPosition(crossingSearch) });
-    await expect(crossingSearch).toBeFocused();
-    await expect(crossingSearch).toHaveValue('');
-    await expect(cards).toHaveCount(3);
-    await crossingSearch.fill('FR');
-    await searchToggle.click();
+    await closeSearch.click();
     await expect(searchToggle).toHaveAttribute('aria-expanded', 'false');
     await expect(searchToggle).toBeFocused();
     await expect(crossingSearch).toBeHidden();
     await expect(cards).toHaveCount(3);
     await searchToggle.click();
     await expect(crossingSearch).toHaveValue('');
+    await crossingSearch.fill('FR');
+    await crossingSearch.press('Escape');
+    await expect(searchToggle).toBeFocused();
+    await expect(crossingSearch).toBeHidden();
+    await expect(cards).toHaveCount(3);
 
     await page.reload(); await setLanguage('zh-CN'); await tab('出入境记录');
     await expect(cards).toHaveCount(3);
@@ -370,22 +391,28 @@ async function expectSearchAligned(input, edge) {
     await fill('departurePlace', '');
     await fill('arrivalPlace', '深圳宝安');
     await chooseRegion('departureCountry', '法国', '法国 (FR)');
-    let releaseRefresh;
-    const pendingRefresh = new Promise(resolve => { releaseRefresh = resolve; });
-    await page.route('**/api/records?**', async route => {
-      await pendingRefresh;
-      await route.continue();
-    }, { times: 1 });
-    try {
-      await saveButton.click();
-      await expect(editor).toBeHidden();
-      await expect(records).toHaveAttribute('aria-busy', 'true');
-      await expect(frame.locator('#notice')).toHaveText('正在加载记录…');
-      await expect(crossingSearch).toBeDisabled();
-      await expect(searchToggle).toBeDisabled();
-    } finally {
-      releaseRefresh();
+    async function checkDuringSaveRefresh(check) {
+      let releaseRefresh;
+      const pendingRefresh = new Promise(resolve => { releaseRefresh = resolve; });
+      await page.route('**/api/records?**', async route => {
+        await pendingRefresh;
+        await route.continue();
+      }, { times: 1 });
+      try {
+        await saveButton.click();
+        await expect(editor).toBeHidden();
+        await expect(records).toHaveAttribute('aria-busy', 'true');
+        await expect(frame.locator('#notice')).toHaveText('正在加载记录…');
+        await check();
+      } finally {
+        releaseRefresh();
+      }
+      await expect(records).toHaveAttribute('aria-busy', 'false');
     }
+    await checkDuringSaveRefresh(async () => {
+      await expect(crossingSearch).toBeDisabled();
+      await expect(closeSearch).toBeDisabled();
+    });
     await expect(crossingSearch).toBeEnabled();
     await expect(crossingSearch).toHaveValue('JP');
     await expect(cards).toHaveCount(2);
@@ -643,7 +670,7 @@ async function expectSearchAligned(input, edge) {
     await expect(departureDetail(macao)).toHaveText('澳门临时客运码头');
     await searchToggle.press('Space');
     await expect(permitSearch).toHaveAttribute('placeholder', '按目的地或口岸搜索');
-    await expectSearchAligned(permitSearch, 'right');
+    await expectInlineSearch(permitSearch);
     for (const [query, destination] of [
       ['  hOnG kOnG  ', '香港'], ['罗湖', '香港'], ['Portas do Cerco', '澳门'],
       ['临时客运', '澳门'], ['Macau', '澳门'],
@@ -654,9 +681,9 @@ async function expectSearchAligned(input, edge) {
     }
     await permitSearch.fill('深圳湾');
     await expect(records.getByRole('status')).toHaveText('没有符合搜索条件的出入境记录。');
-    await permitSearch.click({ position: await nativeClearPosition(permitSearch) });
-    await expect(permitSearch).toHaveValue('');
-    await expect(searchToggle).toHaveAttribute('aria-expanded', 'true');
+    await closeSearch.click();
+    await expect(permitSearch).toBeHidden();
+    await expect(searchToggle).toHaveAttribute('aria-expanded', 'false');
     await expect(cards).toHaveCount(2);
     await page.reload(); await setLanguage('zh-CN'); await tab('港澳出入境记录');
     await page.setViewportSize({ width: 390, height: 844 });
@@ -755,16 +782,19 @@ async function expectSearchAligned(input, edge) {
       await expectDetailRow(phoneCards, 'Travel passport', 'Visa used', phoneFrame);
       await expect(detailField(phoneCards, 'Visa used', phoneFrame).locator('dd')).toHaveText('No linked visa');
       const phoneSearchToggle = phoneFrame.getByRole('button', { name: 'Search records' });
+      const phoneCloseSearch = phoneFrame.getByRole('button', { name: 'Clear and close search' });
       const phoneSearch = phoneFrame.getByRole('searchbox', { name: 'Search by country or region' });
       await expect(phoneSearch).toBeHidden();
       await phoneSearchToggle.tap();
       await expect(phoneSearch).toHaveAttribute('placeholder', 'Search by country or region');
       await expect(phoneSearch).toBeFocused();
-      await expectSearchAligned(phoneSearch, 'left');
+      await expectInlineSearch(phoneSearch);
+      await expect(phoneFrame.locator('#reveal')).toBeHidden();
       await phoneSearch.fill('France');
       await expect(phoneFrame.getByText('No crossings match your search.')).toBeVisible();
-      await phoneSearch.tap({ position: await nativeClearPosition(phoneSearch) });
-      await expect(phoneSearch).toHaveValue('');
+      await phoneCloseSearch.tap();
+      await expect(phoneSearch).toBeHidden();
+      await expect(phoneFrame.locator('#reveal')).toBeVisible();
       await expect(phoneCards).toHaveCount(1);
       assert.ok(await phoneFrame.locator('main').evaluate(node => node.scrollWidth <= node.clientWidth));
       await phoneCards.getByRole('button', { name: 'Edit', exact: true }).tap();
@@ -776,11 +806,11 @@ async function expectSearchAligned(input, edge) {
       await expect(phonePermitSearch).toBeHidden();
       await phoneSearchToggle.tap();
       await expect(phonePermitSearch).toBeFocused();
-      await expectSearchAligned(phonePermitSearch, 'left');
+      await expectInlineSearch(phonePermitSearch);
       await phonePermitSearch.fill('Lo Wu');
       await expect(phoneCards).toHaveCount(1);
       await expect(phoneCards.first()).toContainText('Hong Kong');
-      await phoneSearchToggle.tap();
+      await phoneCloseSearch.tap();
       await expect(phonePermitSearch).toBeHidden();
       await expect(phoneCards).toHaveCount(2);
       assert.ok(await phoneFrame.locator('main').evaluate(node => node.scrollWidth <= node.clientWidth));
@@ -803,14 +833,334 @@ async function expectSearchAligned(input, edge) {
     await expect(legacyCard).toBeVisible();
     await expect(usedVisa(legacyCard)).toHaveText('未关联签证');
     await expectDetailRow(legacyCard, '出行护照', '使用签证');
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await legacyCard.getByRole('button', { name: '编辑', exact: true }).click();
+    await expect(tripPicker).toHaveValue('');
+    const legacyVisa = await visaField.boundingBox();
+    const legacyLink = await tripField.boundingBox();
+    assert.ok(legacyVisa.x < legacyLink.x && Math.abs(legacyVisa.y - legacyLink.y) < 1);
+    await frame.locator('#cancel').click();
     await searchToggle.click();
     await crossingSearch.fill('日本');
     await expect(cards).toHaveCount(1);
     await expect(legacyCard).toHaveCount(0);
     await crossingSearch.fill('');
     await expect(legacyCard).toBeVisible();
+    // The SDK preview defaults to a personal page. Simulate the two planner
+    // contexts while keeping real plugin routes and the same SQLite database.
+    async function visitTrip(id, name) {
+      const context = await frame.locator('body').evaluate(() => window.trek.context);
+      await page.evaluate(({ context, id }) => {
+        document.querySelector('iframe').contentWindow.postMessage({
+          ...context, type: 'trek:context', tripId: id, viewport: { surface: 'trip-tab', formFactor: 'phone', fill: true },
+          locale: 'zh-CN', theme: 'dark',
+        }, '*');
+      }, { context, id });
+      await expect(frame.locator('.heading')).toContainText(name);
+      await expect(frame.locator('#trip-bar')).toBeVisible();
+      await expect(frame.locator('#tab-applications')).toBeHidden();
+    }
+    async function saveSettings() {
+      await frame.locator('#settings-save').click();
+      await expect(frame.locator('#trip-settings')).toBeHidden();
+      await expect(frame.locator('#records')).toHaveAttribute('aria-busy', 'false');
+    }
+    await page.setViewportSize({ width: 393, height: 852 });
+    // The planner uses a fixed frame between the phone's top and bottom bars.
+    // The SDK preview otherwise resizes the frame when a dialog changes height.
+    await page.addStyleTag({ content: `
+      header, .hint { display: none !important; }
+      .stage { padding: 0; }
+      iframe { height: calc(100dvh - 176px) !important; }
+    ` });
+    // The preview always acts as user 1. Seed the other member's grant in its isolated DB.
+    function setIncomingShare(role) {
+      const db = new DatabaseSync(path.join(pluginDir, '.trek-dev', 'db.sqlite'));
+      try {
+        if (role) db.prepare('INSERT OR REPLACE INTO trip_shares (trip_id, user_id, member_id, role) VALUES (11, 2, 1, ?)').run(role);
+        else db.exec('DELETE FROM trip_shares WHERE trip_id = 11 AND user_id = 2 AND member_id = 1');
+      } finally {
+        db.close();
+      }
+    }
+    setIncomingShare('read');
+    await visitTrip(11, 'Tokyo');
+    const ownerControl = frame.locator('#trip-bar .trip-picker');
+    const ownerPicker = frame.getByRole('combobox', { name: '选择资料所属人' });
+    await expect(ownerPicker).toBeVisible();
+    await expect(frame.locator('#trip-role, #trip-audience')).toHaveCount(0);
+    await expect(ownerPicker.locator('option:checked')).toHaveText('我的资料');
+    for (const [width, height] of [[440, 956], [320, 720], [293, 696], [393, 852]]) {
+      await page.setViewportSize({ width, height });
+      // The sandbox can have a smaller viewport even when the host iframe fits.
+      await expect.poll(() => frame.locator('body').evaluate(() => [innerWidth, innerHeight]))
+        .toEqual([width, height - 176]);
+      const controls = await frame.locator('#trip-bar button, #trip-owner').evaluateAll(nodes =>
+        nodes.map(node => Math.round(node.getBoundingClientRect().top)));
+      assert.equal(controls.length, 3);
+      assert.equal(new Set(controls).size, 1, 'selector and actions must share one row');
+      const fits = await ownerPicker.evaluate(select => {
+        const style = getComputedStyle(select);
+        const available = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        const context = document.createElement('canvas').getContext('2d');
+        context.font = style.font;
+        return context.measureText(select.selectedOptions[0].text).width <= available;
+      });
+      assert.ok(fits, `the selected owner label must fit at ${width}px`);
+      const tabsFit = await frame.locator('#tabs button:visible').evaluateAll(tabs => tabs.every(tab => {
+        const text = document.createRange();
+        text.selectNodeContents(tab);
+        return text.getClientRects().length === 1 && tab.scrollWidth <= tab.clientWidth;
+      }));
+      assert.ok(tabsFit, `empty trip tab labels and counts must fit on one line at ${width}px`);
+      assert.ok(await frame.locator('main').evaluate(el => el.scrollWidth <= el.clientWidth));
+    }
+    await expect(cards).toHaveCount(0);
+    await page.route('**/api/records?**', route => route.fulfill({ status: 503, json: { error: 'offline' } }), { times: 1 });
+    await frame.locator('#choose-documents').click();
+    await expect(frame.locator('#settings-retry')).toBeVisible();
+    await frame.locator('#settings-retry').click();
+    const archive = frame.locator('#settings-personal');
+    await expect(archive).toBeVisible();
+    const footer = frame.locator('#trip-settings .dialog-actions');
+    assert.ok(await footer.evaluate(el => {
+      const [personal, cancel, save] = [...el.querySelectorAll('button:not([hidden])')].map(b => b.getBoundingClientRect());
+      const box = el.getBoundingClientRect();
+      return Math.abs(personal.x - box.x) < 1 && personal.right < cancel.left && cancel.right < save.left &&
+        Math.abs(box.right - save.right) < 1 && personal.top === cancel.top && cancel.top === save.top;
+    }), 'personal archive should sit at the left of the footer with both actions on the right');
+    await archive.click();
+    await expect(page.locator('#toast')).toContainText('/plugins/visa-manager');
+    await frame.locator(`input[value="${newId}"]`).check();
+    await frame.locator(`input[value="${permitId}"]`).check();
+    await saveSettings();
+    await expect(cards).toHaveCount(1);
+    await expect(frame.locator('#add')).toBeHidden();
+    await frame.locator('#share').click();
+    await expect(archive).toBeHidden();
+    const pickers = frame.locator('#trip-owner, #settings-list select');
+    await expect(pickers).toHaveCount(2);
+    for (const picker of await pickers.all()) {
+      const layout = await picker.evaluate(select => {
+        const arrow = getComputedStyle(select.parentElement, '::after');
+        return {
+          appearance: getComputedStyle(select).appearance,
+          height: select.getBoundingClientRect().height,
+          arrow: arrow.content,
+          inset: parseFloat(arrow.insetInlineEnd),
+          pointerEvents: arrow.pointerEvents,
+        };
+      });
+      assert.equal(layout.appearance, 'none');
+      assert.ok(layout.height >= 44);
+      assert.notEqual(layout.arrow, 'none');
+      assert.ok(layout.inset >= 12 && layout.inset <= 18);
+      assert.equal(layout.pointerEvents, 'none');
+    }
+    for (const selector of ['main', '#trip-bar', '#tabs', '#trip-settings']) {
+      assert.ok(await frame.locator(selector).evaluate(el => el.scrollWidth <= el.clientWidth), selector + ' must fit the phone');
+    }
+    await frame.locator('#settings-list select').selectOption('read');
+    await saveSettings();
+    await frame.locator('#share').click();
+    await expect(frame.locator('#settings-list select')).toHaveValue('read');
+    await frame.locator('#settings-cancel').click();
+    for (const role of ['read', 'manage']) {
+      if (role === 'manage') setIncomingShare(role);
+      await ownerPicker.selectOption('2');
+      await expect(ownerPicker).toHaveValue('2');
+      await expect(frame.locator('#share')).toBeHidden();
+      await expect(frame.locator('#reveal')).toBeVisible({ visible: role === 'manage' });
+      await ownerPicker.selectOption('1');
+      await expect(frame.locator('#share')).toBeVisible();
+    }
+    // Our outgoing grant remains active after the last incoming grant is revoked.
+    setIncomingShare(null);
+    await frame.locator('body').evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await expect(ownerControl).toBeHidden();
+    await expect(frame.locator('#choose-documents')).toBeVisible();
+    await expect(frame.locator('#share')).toBeVisible();
+    assert.ok(await frame.locator('#trip-bar').evaluate(bar =>
+      bar.lastElementChild.getClientRects().length === 0 &&
+      Math.abs(bar.querySelector('#share').getBoundingClientRect().right - bar.getBoundingClientRect().right) < 1));
+    await frame.locator('#tab-permitStays').click();
+    await frame.locator('#add').click();
+    await expect(tripField).toHaveCount(0);
+    await expect(frame.locator('#field-entryDate')).toHaveValue('2027-04-01');
+    await expect(frame.locator('#field-exitDate')).toHaveValue('2027-04-10');
+    await select('destination', 'hongKong');
+    await select('entryPort', 'luohu');
+    await chooseExitPort('深圳湾');
+    await save();
+    await expect(cards).toHaveCount(1);
+    await expect(openTrip).toHaveCount(0);
+    await visitTrip(12, 'Undated trip');
+    await expect(ownerControl).toBeHidden();
+    await expect(cards).toHaveCount(0);
+    await frame.locator('#share').click();
+    await expect(frame.locator('#settings-list')).toContainText('暂无其他成员');
+    await frame.locator('#settings-cancel').click();
+    await frame.locator('#choose-documents').click();
+    await frame.locator(`input[value="${newId}"]`).check();
+    await saveSettings();
+    await frame.locator('#tab-stays').click();
+    await frame.locator('#add').click();
+    await expect(frame.locator('#field-crossingDate')).toHaveValue('');
+    await expect(frame.locator('#field-returnDate')).toHaveValue('');
+    await fill('crossingDate', '2027-06-01');
+    await chooseRegion('departureCountry', '中国', '中国 (CN)');
+    await chooseRegion('arrivalCountry', '日本', '日本 (JP)');
+    await save();
+    await expect(cards).toHaveCount(1);
+    await expect(openTrip).toHaveCount(0);
+    await frame.locator('#reveal').check();
+    const addBeforeSearch = await frame.locator('#add').boundingBox();
+    await searchToggle.click();
+    await expectInlineSearch(crossingSearch);
+    assert.deepEqual(await frame.locator('#add').boundingBox(), addBeforeSearch);
+    await crossingSearch.fill('FR');
+    await expect(cards).toHaveCount(0);
+    await closeSearch.click();
+    await expect(frame.locator('#reveal')).toBeChecked();
+    await expect(cards).toHaveCount(1);
+    await searchToggle.click();
+    await crossingSearch.fill('日本');
+    await expect(cards).toHaveCount(1);
+    await visitTrip(11, 'Tokyo');
+    await expect(ownerControl).toBeHidden();
+    await expect(crossingSearch).toBeHidden();
+    await expect(frame.locator('#crossing-search')).toHaveValue('');
+    await frame.locator('#share').click();
+    await expect(frame.locator('#settings-list select')).toHaveValue('read');
+    await frame.locator('#settings-cancel').click();
+    await expect(frame.locator('#tab-permits')).toContainText('1');
+    // The SDK preview displays the destination sent through trek.navigate.
+    await page.reload();
+    await setLanguage('zh-CN');
+    for (const [label, id] of [['出入境记录', 12], ['港澳出入境记录', 11]]) {
+      await tab(label);
+      await expect(openTrip).toHaveCount(1);
+      await expect(records).not.toContainText('关联行程');
+      await expect(records).not.toContainText(`#${id}`);
+      await openTrip.click();
+      await expect(page.locator('#toast')).toContainText(`/trips/${id}?tab=plan`);
+    }
+    await tab('出入境记录');
+    await cards.filter({ hasText: '进入行程' }).getByRole('button', { name: '编辑', exact: true }).click();
+    await expect(tripPicker).toHaveValue('12');
+    await checkDuringSaveRefresh(() => expect(openTrip).toBeHidden());
+    await expect(openTrip).toBeVisible();
+
+    await tab('港澳出入境记录');
+    const tripListPath = '**/api/trips?**';
+    await page.route(tripListPath, route => route.fulfill({ json: { trips: [] } }), { times: 1 });
+    await frame.locator('#add').click();
+    await expect(tripField).toContainText('暂无可关联的行程');
+    await expect(saveButton).toBeEnabled();
+    await frame.locator('#cancel').click();
+    const linkedPermit = cards.filter({ hasText: '进入行程' }).getByRole('button', { name: '编辑', exact: true });
+    await page.route(tripListPath, route => route.fulfill({ json: { trips: [] } }), { times: 1 });
+    await linkedPermit.click();
+    await expect(tripPicker).toHaveValue('11');
+    await expect(tripPicker.locator('option:checked')).toHaveText('原行程（当前不可用）');
+    await select('linkTripId', '');
+    await setLanguage('en');
+    await expect(tripPicker).toHaveValue('');
+    await setLanguage('zh-CN');
+    await frame.locator('#cancel').click();
+    await page.route(tripListPath, route => route.fulfill({ status: 503, json: { error: 'offline' } }), { times: 1 });
+    await linkedPermit.click();
+    await expect(tripField.getByRole('button', { name: /重试/ })).toBeVisible();
+    await save();
+    await expect(openTrip).toHaveCount(1);
+
+    await tab('出入境记录');
+    let releaseTrips;
+    const pendingTrips = new Promise(resolve => { releaseTrips = resolve; });
+    await page.route(tripListPath, async route => {
+      await pendingTrips;
+      await route.fulfill({ status: 503, json: { error: 'offline' } });
+    }, { times: 1 });
+    await frame.locator('#add').click();
+    try { await expect(tripField).toContainText('正在加载行程'); }
+    finally { releaseTrips(); }
+    await tripField.getByRole('button', { name: /重试/ }).click();
+    await expect(tripPicker).toHaveValue('');
+    await expect(tripPicker.locator('option')).toHaveText([
+      '不关联行程', 'Tokyo · 2027-04-01 – 2027-04-10', 'Undated trip · 日期未定',
+    ]);
+    await chooseRegion('departureCountry', '中国', '中国 (CN)');
+    await chooseRegion('arrivalCountry', '日本', '日本 (JP)');
+    await fill('crossingDate', '2027-04-01');
+    await fill('returnDate', '2027-04-10');
+    await select('passportId', newId);
+    await select('visaSelection', visaId);
+    await select('linkTripId', '11');
+    const phoneVisa = await visaField.boundingBox();
+    const phoneLink = await tripField.boundingBox();
+    assert.ok(phoneVisa.y + phoneVisa.height <= phoneLink.y && Math.abs(phoneVisa.x - phoneLink.x) < 1);
+    async function answerLink(yes, missingVisa) {
+      const confirmation = page.waitForEvent('dialog', { timeout: 5000 }).then(async dialog => {
+        const message = dialog.message();
+        if (yes) await dialog.accept();
+        else await dialog.dismiss();
+        assert.match(message, /Tokyo.*阅读 1 人，管理 0 人.*备注/s);
+        if (missingVisa) assert.match(message, /同时选入本次使用的签证/);
+        else assert.doesNotMatch(message, /同时选入/);
+      });
+      await Promise.all([confirmation, saveButton.click()]);
+      await expect(saveButton).toBeEnabled();
+    }
+    await answerLink(false, true);
+    await expect(tripPicker).toHaveValue('11');
+    await expect(openTrip).toHaveCount(1);
+    await answerLink(true, true);
+    await expect(editor).toBeHidden();
+    await expect(openTrip).toHaveCount(3);
+    // Already-selected permits still require review when notes will be shared.
+    await tab('港澳出入境记录');
+    await frame.locator('#add').click();
+    await select('permitId', permitId);
+    await select('destination', 'hongKong');
+    await fill('entryDate', '2027-04-09');
+    await select('entryPort', 'luohu');
+    await select('linkTripId', '11');
+    await answerLink(true, false);
+    await expect(editor).toBeHidden();
+    await expect(openTrip).toHaveCount(2);
+    await visitTrip(11, 'Tokyo');
+    await frame.locator('#tab-permitStays').click();
+    await expect(cards).toHaveCount(2);
+    await frame.locator('#tab-stays').click();
+    await expect(cards).toHaveCount(2);
+    await expect(frame.locator('#tab-visas')).toContainText('1');
+    await page.reload();
+    await setLanguage('zh-CN');
+    await tab('出入境记录');
+    const outboundEdit = cards.filter({ hasText: '2027-04-01' }).getByRole('button', { name: '编辑', exact: true });
+    await outboundEdit.click();
+    await expect(tripPicker).toHaveValue('11');
+    await select('visaSelection', '');
+    await select('linkTripId', '12');
+    await save();
+    await outboundEdit.click();
+    await expect(tripPicker).toHaveValue('12');
+    await select('linkTripId', '11');
+    await answerLink(false, false);
+    await frame.locator('#cancel').click();
+    await outboundEdit.click();
+    await expect(tripPicker).toHaveValue('12');
+    await select('linkTripId', '');
+    await save();
+    await expect(openTrip).toHaveCount(2);
+    await expect(cards.filter({ hasText: '2027-04-01' })).not.toContainText('进入行程');
+    await visitTrip(11, 'Tokyo');
+    await frame.locator('#tab-stays').click();
+    await expect(cards).toHaveCount(1);
+    await expect(cards).toContainText('2027-04-10');
+    await expect(frame.locator('#tab-visas')).toContainText('1');
     assert.deepEqual(errors, []);
-    console.log('Browser smoke passed: visa and permit records, permit ports and usage counts, application numbers and outcomes, country and port searches, crossing visa choices and card layout, legacy and paired crossings, validation, loading and saving retry, persistence, guarded deletion, and phone touch.');
+    console.log('Browser smoke passed: visa and permit records, permit ports and usage counts, application numbers and outcomes, country and port searches, crossing visa choices and card layout, legacy and paired crossings, validation, loading and saving retry, persistence, guarded deletion, phone touch, trip selection, membership, sharing, undated trips, linking and confirmation.');
   } finally {
     if (browser) await browser.close();
     const exited = new Promise(resolve => child.once('exit', resolve));

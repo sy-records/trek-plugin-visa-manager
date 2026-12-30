@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'New version (e.g. 1.2.1 or v1.2.1)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Preview the version diff and test the package without creating a PR'
+        type: boolean
+        default: false
+  pull_request:
+    branches: [main]
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: >-
+      github.repository == 'sy-records/trek-plugin-visa-manager' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'pull_request' && github.event.pull_request.merged &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.head_ref, 'release/v')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PLUGIN_DIR: .trek-dev/release/visa-manager
+      SDK_VERSION: '1.10.3'
+    concurrency:
+      group: visa-manager-release-${{ github.event_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Prepare or verify the four version changes
+        id: release
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            version=$(node scripts/release-version.mjs prepare "$REQUESTED_VERSION")
+            git diff --check
+            git diff -- README.md README.zh-CN.md package.json trek-plugin.json
+          else
+            version=$(node scripts/release-version.mjs verify "$GITHUB_HEAD_REF")
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "## Visa Manager v$version" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install build tools
+        run: npm install --no-save --ignore-scripts --no-package-lock --no-audit --no-fund esbuild@0.28.2
+      - name: Run tests
+        run: npm test
+      - name: Inline client files for WebKit
+        run: |
+          npm run build
+          mkdir -p .trek-dev/release
+          node scripts/pack.mjs --stage "$PLUGIN_DIR"
+
+      - name: Validate plugin
+        uses: simps/trek-plugin-action@v1
+        with:
+          command: validate
+          directory: ${{ env.PLUGIN_DIR }}
+          sdk-version: ${{ env.SDK_VERSION }}
+
+      - name: Preview release package
+        if: github.event_name == 'workflow_dispatch'
+        id: pack
+        uses: simps/trek-plugin-action@v1
+        with:
+          command: pack
+          directory: ${{ env.PLUGIN_DIR }}
+          sdk-version: ${{ env.SDK_VERSION }}
+
+      - name: Finish preview
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        env:
+          SHA256: ${{ steps.pack.outputs.sha256 }}
+        run: echo "Dry run passed. Package SHA-256 $SHA256. No remote changes." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create version PR
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
+        env:
+          GH_TOKEN: ${{ secrets.TREK_RELEASE_TOKEN }}
+          HAS_SIGNING_KEY: ${{ secrets.TREK_SIGNING_KEY != '' }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: bash scripts/release-pr.sh
+
+      - name: Sign, publish and submit to TREK-Plugins
+        if: github.event_name == 'pull_request'
+        id: publish
+        uses: simps/trek-plugin-action@v1
+        with:
+          command: publish
+          directory: ${{ env.PLUGIN_DIR }}
+          sdk-version: ${{ env.SDK_VERSION }}
+          token: ${{ secrets.TREK_RELEASE_TOKEN }}
+          signing-key: ${{ secrets.TREK_SIGNING_KEY }}
+          require-signing: 'true'
+
+      - name: Show publication details
+        if: github.event_name == 'pull_request'
+        env:
+          RELEASE_URL: ${{ steps.publish.outputs.release-url }}
+          PR_URL: ${{ steps.publish.outputs.pr-url }}
+          SHA256: ${{ steps.publish.outputs.sha256 }}
+        run: printf '%s\n\n' "$RELEASE_URL" "$PR_URL" "SHA-256 $SHA256" >> "$GITHUB_STEP_SUMMARY"

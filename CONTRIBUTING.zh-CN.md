@@ -4,6 +4,35 @@
 
 [返回 README](README.zh-CN.md)
 
+## 通过 GitHub Actions 发布
+
+插件仓库负责版本 PR、测试和 WebKit 资源内联。工作流通过 [`simps/trek-plugin-action@v1`](https://github.com/simps/trek-plugin-action) 完成校验、打包、签名和市场提交。
+
+如果两个项目还在本地，可将它们放在同一父目录，使用 Node.js 24 和 npm 在插件目录演练。以下命令只生成预览安装包。
+
+```sh
+npm install
+npm run build
+mkdir -p .trek-dev
+preview=$(mktemp -d .trek-dev/preview.XXXXXXXX)
+node scripts/pack.mjs --stage "$preview/visa-manager"
+INPUT_DIRECTORY="$preview/visa-manager" INPUT_COMMAND=validate node ../trek-plugin-action/index.mjs
+INPUT_DIRECTORY="$preview/visa-manager" INPUT_COMMAND=pack node ../trek-plugin-action/index.mjs
+```
+
+在[插件仓库](https://github.com/sy-records/trek-plugin-visa-manager)打开 **Actions → Release → Run workflow**，选择 `main`，输入更高的正式版本号，例如 `1.2.1` 或 `v1.2.1`。勾选 `dry_run` 可预览差异、跑测试并校验安装包。演练无需密钥，也不会修改远端仓库。
+
+首次正式运行前，在 [Actions Secrets](https://github.com/sy-records/trek-plugin-visa-manager/settings/secrets/actions) 配置以下两项。
+
+| 密钥名 | 内容 |
+| --- | --- |
+| `TREK_RELEASE_TOKEN` | 发布账号的 GitHub 个人访问令牌。需能在本仓库推送分支和标签、创建 PR 和 Release，更新该账号的 TREK-Plugins fork，并向 `liketrek/TREK-Plugins` 提交 PR。 |
+| `TREK_SIGNING_KEY` | 已用于签名的 `~/.trek-plugin/signing.key` 完整 PEM 内容，保留首尾标记和换行。请妥善备份原密钥。 |
+
+1. 取消勾选 `dry_run` 后运行。检查 `release/vX.Y.Z` 版本 PR，它只更新中英文 README、`package.json` 和 `trek-plugin.json` 中的当前版本号。功能改动请单独提交。
+2. 将版本 PR 合并到 `main`。工作流会校验合并提交，运行测试，打包内联资源，再通过 `trek-plugin publish` 签名、创建标签和 Release，并提交市场 PR。关闭但未合并的 PR 不会发布。
+3. 遇到临时故障，在合并触发的运行记录中选择 **Re-run failed jobs**。如果 Release 已存在，工作流会下载 `plugin.zip` 与构建产物比对，重新预检，确认没有重复的市场 PR 后再提交。标签指向冲突或包内容不一致时会停止。市场版本在维护者合并市场 PR 后更新。
+
 ## 从当前仓库构建并安装
 
 UI 可从插件源码构建；校验和打包可安装的插件仍需 TREK 插件 SDK。

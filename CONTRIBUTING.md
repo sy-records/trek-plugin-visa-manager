@@ -4,6 +4,35 @@ English | [简体中文](CONTRIBUTING.zh-CN.md)
 
 [Back to the README](README.md)
 
+## Release from GitHub Actions
+
+This repository handles the version PR, tests and WebKit asset inlining. The workflow uses [`simps/trek-plugin-action@v1`](https://github.com/simps/trek-plugin-action) to validate, pack, sign and submit the plugin.
+
+To preview a local build with Node.js 24 and npm, place both projects in the same parent directory and run these commands from the plugin directory.
+
+```sh
+npm install
+npm run build
+mkdir -p .trek-dev
+preview=$(mktemp -d .trek-dev/preview.XXXXXXXX)
+node scripts/pack.mjs --stage "$preview/visa-manager"
+INPUT_DIRECTORY="$preview/visa-manager" INPUT_COMMAND=validate node ../trek-plugin-action/index.mjs
+INPUT_DIRECTORY="$preview/visa-manager" INPUT_COMMAND=pack node ../trek-plugin-action/index.mjs
+```
+
+In the [plugin repository](https://github.com/sy-records/trek-plugin-visa-manager), open **Actions → Release → Run workflow** on `main`. Enter a higher stable version such as `1.2.1` or `v1.2.1`. Select `dry_run` to preview the diff, run tests and validate the package without secrets or remote changes.
+
+Before the first real run, configure these [Actions secrets](https://github.com/sy-records/trek-plugin-visa-manager/settings/secrets/actions).
+
+| Secret | Value |
+| --- | --- |
+| `TREK_RELEASE_TOKEN` | A GitHub personal access token that can push branches and tags, create PRs and releases here, update the publishing account's TREK-Plugins fork and open PRs against `liketrek/TREK-Plugins`. |
+| `TREK_SIGNING_KEY` | The complete PEM from the existing `~/.trek-plugin/signing.key`, including the header, footer and line breaks. Keep a secure backup. |
+
+1. Run with `dry_run` off. Review the `release/vX.Y.Z` PR. It updates only the current version in both READMEs, `package.json` and `trek-plugin.json`. Keep feature changes in separate PRs.
+2. Merge into `main` to publish. The workflow checks the merge commit, tests and packs the plugin with inline assets, then runs `trek-plugin publish` to sign the package, create the tag and Release, and submit the marketplace PR. Closing without merging leaves the version unpublished.
+3. For a transient failure, select **Re-run failed jobs** on the merge run. If the Release already exists, the workflow compares its `plugin.zip` to the build, runs preflight again and checks for an existing marketplace PR before submitting. A conflicting tag or changed package stops the run. The marketplace updates when its maintainers merge the PR.
+
 ## Build and install from this repository
 
 Build the UI from this checkout. TREK's plugin SDK is still needed to validate and pack an installable archive.

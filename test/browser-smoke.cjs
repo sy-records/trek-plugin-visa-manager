@@ -1,7 +1,6 @@
 'use strict';
-// Isolated SDK preview + real SQLite. Requires this repository's Playwright.
-const { chromium } = require('playwright');
-const { expect } = require('@playwright/test');
+// Run the installed SDK against an isolated copy of the plugin and a fresh database.
+const { chromium, expect } = require('@playwright/test');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -38,9 +37,7 @@ async function expectInlineSearch(input) {
     },
     users: { 1: { id: 1, username: 'owner' }, 2: { id: 2, username: 'friend' } },
   }));
-  const localSdk = path.resolve(source, '../../plugin-sdk/dist/cli/dev.js');
-  const installedSdk = path.resolve(source, 'node_modules/trek-plugin-sdk/dist/cli/dev.js');
-  const sdkEntry = fs.existsSync(localSdk) ? localSdk : installedSdk;
+  const sdkEntry = path.resolve(path.dirname(require.resolve('trek-plugin-sdk')), '../cli/dev.js');
   const sdkUrl = pathToFileURL(sdkEntry).href;
   const port = 14317 + Math.floor(Math.random() * 10000);
   const child = spawn(process.execPath, ['--input-type=module', '-e', `import {runDev} from ${JSON.stringify(sdkUrl)}; await runDev(${JSON.stringify(pluginDir)}, {port:${port}});`], { stdio: ['ignore', 'pipe', 'pipe'] });

@@ -4,6 +4,8 @@ English | [简体中文](README.zh-CN.md)
 
 A TREK page plugin for your personal passports, visas, visa applications and border crossings. Version **1.2.0** supports TREK **>=5.0.0 <6.0.0**, using plugin API v1. [Trip sharing](#trip-sharing) is available starting with TREK **5.3.1**.
 
+[Setup](#setup) · [Screenshots](#screenshots) · [Permissions](#permissions) · [Development and releases](CONTRIBUTING.md)
+
 ## What it does
 
 - **Passports:** keep current and archived passports, including the holder, number, issuing country or region, issue date and expiry date. Passports within their validity dates appear first in passport selectors; historical passports remain selectable.
@@ -13,9 +15,9 @@ A TREK page plugin for your personal passports, visas, visa applications and bor
 - **Hong Kong and Macao permits:** optionally enable a separate permit and crossing module in the plugin's instance settings. Keep the permit and its current Hong Kong and Macao endorsements, choose from six endorsement types, use built-in port lists, and track used and remaining endorsement entries from recorded visits.
 - **Language:** the interface, confirmations and validation messages follow TREK's interface language. Date fields use the browser's native date picker. English is the default and fallback; Simplified Chinese is also included. Switching languages preserves an open form's unsaved values.
 
-Entry usage counts linked records whose crossing or entry date has been reached; future entries do not reduce the allowance. A blank allowance means unlimited entries. You can enter a fixed remaining balance to replace the calculated value. **That balance does not automatically decrease after later crossings:** update it yourself or clear it to resume calculation. Zero is a valid value.
+TREK counts linked entries dated today or earlier. A blank entry allowance means unlimited entries. You can override the calculated balance with a fixed number, including zero. **A fixed balance stays the same after later crossings.** Adjust it manually or clear it to resume automatic counting.
 
-All forms use Notes rather than a separate adjustment-reason field. Adjustment reasons from older records are retained in Notes when displayed and saved. Referenced passports, visas and applications cannot be deleted until their dependent records are unlinked or removed.
+Notes include adjustment reasons from older records. Unlink or remove dependent records before deleting a passport, visa or application.
 
 The plugin loads records when opened and after a successful create, edit or delete. A Retry button appears only when loading fails. Deletion uses TREK's shared confirmation dialog.
 
@@ -49,11 +51,15 @@ The screenshots use demonstration data. User-entered names and notes are preserv
 | `db:own` | Store the plugin's records in its isolated SQLite database, scoped to the authenticated TREK account. |
 | `hook:user-data` | Include these records in TREK's account data export and erase them when that account is deleted. |
 
-Sharing is optional and scoped to a trip. The plugin requests no outbound network access, notifications or scheduled jobs. Document numbers are masked in record cards by default and are visible while editing. Data is stored in TREK's plugin database; there is no additional field-level encryption. Include that database in your instance backups and control access to the database files.
+Sharing is off by default and applies to one trip at a time. The plugin requests no outbound network access, notifications or scheduled jobs. Record cards mask document numbers, which are visible when editing. The plugin stores records in TREK's plugin database without additional field-level encryption. Back up that database with your instance and restrict access to its files.
 
 ## Setup
 
-Installation, development and validation instructions are in [CONTRIBUTING.md](CONTRIBUTING.md).
+1. In **Admin → Plugins**, install **Passports & Visas** from the TREK registry. For manual installation, download [`plugin.zip`](https://github.com/sy-records/trek-plugin-visa-manager/releases/latest/download/plugin.zip) and choose **Upload plugin**.
+2. Review the [three permissions](#permissions) and enable the plugin. When upgrading from a version before 1.2.0, approve `db:read:trips` when prompted.
+3. Open **Passports & Visas** in the navigation. To enable Hong Kong and Macao permits, open **⋯ → Instance settings** on the plugin row.
+
+See [Contributing](CONTRIBUTING.md) to build, test or release the plugin.
 
 ## License
 

@@ -1,4 +1,7 @@
 name: Release
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('Publish {0}', github.head_ref) ||
+      format('{0} {1}', inputs.dry_run && 'Preview' || 'Prepare version PR for', inputs.version) }}
 
 on:
   workflow_dispatch:
@@ -30,7 +33,6 @@ jobs:
     timeout-minutes: 20
     env:
       PLUGIN_DIR: .trek-dev/release/visa-manager
-      SDK_VERSION: '1.10.3'
     concurrency:
       group: visa-manager-release-${{ github.event_name }}
       cancel-in-progress: false
@@ -49,25 +51,31 @@ jobs:
         id: release
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
+          PR_FILES: ${{ github.event.pull_request.changed_files }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             version=$(node scripts/release-version.mjs prepare "$REQUESTED_VERSION")
             git diff --check
             git diff -- README.md README.zh-CN.md package.json trek-plugin.json
           else
+            if [[ "$PR_FILES" != 4 ]]; then
+              echo "::error::The version PR must change only the four version files."
+              exit 1
+            fi
             version=$(node scripts/release-version.mjs verify "$GITHUB_HEAD_REF")
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "## Visa Manager v$version" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Install build tools
-        run: npm install --no-save --ignore-scripts --no-package-lock --no-audit --no-fund esbuild@0.28.2
+      - name: Install pinned build tools
+        run: |
+          npm install --ignore-scripts --no-package-lock --no-audit --no-fund
+          node -p "'SDK_VERSION=' + require('./package.json').devDependencies['trek-plugin-sdk']" >> "$GITHUB_ENV"
       - name: Run tests
         run: npm test
       - name: Inline client files for WebKit
         run: |
           npm run build
-          mkdir -p .trek-dev/release
           node scripts/pack.mjs --stage "$PLUGIN_DIR"
 
       - name: Validate plugin
@@ -86,11 +94,17 @@ jobs:
           directory: ${{ env.PLUGIN_DIR }}
           sdk-version: ${{ env.SDK_VERSION }}
 
-      - name: Finish preview
-        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+      - name: Show package details
+        if: github.event_name == 'workflow_dispatch'
         env:
           SHA256: ${{ steps.pack.outputs.sha256 }}
-        run: echo "Dry run passed. Package SHA-256 $SHA256. No remote changes." >> "$GITHUB_STEP_SUMMARY"
+          SIZE: ${{ steps.pack.outputs.size }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          printf 'Validated plugin.zip (%s bytes). SHA-256 `%s`.\n\n' "$SIZE" "$SHA256" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$DRY_RUN" == true ]]; then
+            echo "Preview complete. No branch, PR, tag or release was created." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Create version PR
         if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
@@ -118,4 +132,10 @@ jobs:
           RELEASE_URL: ${{ steps.publish.outputs.release-url }}
           PR_URL: ${{ steps.publish.outputs.pr-url }}
           SHA256: ${{ steps.publish.outputs.sha256 }}
-        run: printf '%s\n\n' "$RELEASE_URL" "$PR_URL" "SHA-256 $SHA256" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          printf '%s\n\n' "[GitHub Release]($RELEASE_URL)" "SHA-256 $SHA256" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$PR_URL" ]]; then
+            echo "[TREK-Plugins pull request]($PR_URL)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "This version is already in TREK-Plugins." >> "$GITHUB_STEP_SUMMARY"
+          fi

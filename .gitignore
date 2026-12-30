@@ -1,4 +1,5 @@
 .trek-dev/
+node_modules/
 *.zip
 client/ui.js
 package-lock.json

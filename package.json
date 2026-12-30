@@ -9,11 +9,13 @@
     "build": "node scripts/build.mjs",
     "dev": "npm run build && node scripts/dev.mjs",
     "test": "node --test test/*.test.cjs",
+    "test:browser": "npm run build && node test/browser-smoke.cjs",
     "validate": "npm run build && trek-plugin validate .",
     "pack": "npm run build && node scripts/pack.mjs"
   },
   "devDependencies": {
-    "esbuild": "^0.28.1",
-    "trek-plugin-sdk": "^1.10.0"
+    "@playwright/test": "1.66.1",
+    "esbuild": "0.28.2",
+    "trek-plugin-sdk": "1.10.3"
   }
 }

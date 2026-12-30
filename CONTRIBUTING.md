@@ -1,66 +1,23 @@
 # Contributing
 
-English | [简体中文](CONTRIBUTING.zh-CN.md)
+English · [简体中文](CONTRIBUTING.zh-CN.md) · [Setup](README.md#setup)
 
-[Back to the README](README.md)
+Run these commands from the root of this repository. We recommend Node.js 24 and npm. This checkout includes the TREK SDK and Playwright as development dependencies.
 
-## Release from GitHub Actions
+[Local development](#local-development) · [Test and package](#test-and-package) · [Release a version](#release-a-version) · [Troubleshooting releases](#troubleshooting-releases)
 
-This repository handles the version PR, tests and WebKit asset inlining. The workflow uses [`simps/trek-plugin-action@v1`](https://github.com/simps/trek-plugin-action) to validate, pack, sign and submit the plugin.
-
-To preview a local build with Node.js 24 and npm, place both projects in the same parent directory and run these commands from the plugin directory.
+## Local development
 
 ```sh
 npm install
-npm run build
-mkdir -p .trek-dev
-preview=$(mktemp -d .trek-dev/preview.XXXXXXXX)
-node scripts/pack.mjs --stage "$preview/visa-manager"
-INPUT_DIRECTORY="$preview/visa-manager" INPUT_COMMAND=validate node ../trek-plugin-action/index.mjs
-INPUT_DIRECTORY="$preview/visa-manager" INPUT_COMMAND=pack node ../trek-plugin-action/index.mjs
+npm run dev
 ```
 
-In the [plugin repository](https://github.com/sy-records/trek-plugin-visa-manager), open **Actions → Release → Run workflow** on `main`. Enter a higher stable version such as `1.2.1` or `v1.2.1`. Select `dry_run` to preview the diff, run tests and validate the package without secrets or remote changes.
+Open [localhost:4317/preview](http://localhost:4317/preview). The dev script builds the UI and starts the SDK preview server. If the port is busy, run `PORT=4318 npm run dev` and open the new port. Local records stay in `.trek-dev/` and are excluded from the archive.
 
-Before the first real run, configure these [Actions secrets](https://github.com/sy-records/trek-plugin-visa-manager/settings/secrets/actions).
+### Test Hong Kong and Macao permits
 
-| Secret | Value |
-| --- | --- |
-| `TREK_RELEASE_TOKEN` | A GitHub personal access token that can push branches and tags, create PRs and releases here, update the publishing account's TREK-Plugins fork and open PRs against `liketrek/TREK-Plugins`. |
-| `TREK_SIGNING_KEY` | The complete PEM from the existing `~/.trek-plugin/signing.key`, including the header, footer and line breaks. Keep a secure backup. |
-
-1. Run with `dry_run` off. Review the `release/vX.Y.Z` PR. It updates only the current version in both READMEs, `package.json` and `trek-plugin.json`. Keep feature changes in separate PRs.
-2. Merge into `main` to publish. The workflow checks the merge commit, tests and packs the plugin with inline assets, then runs `trek-plugin publish` to sign the package, create the tag and Release, and submit the marketplace PR. Closing without merging leaves the version unpublished.
-3. For a transient failure, select **Re-run failed jobs** on the merge run. If the Release already exists, the workflow compares its `plugin.zip` to the build, runs preflight again and checks for an existing marketplace PR before submitting. A conflicting tag or changed package stops the run. The marketplace updates when its maintainers merge the PR.
-
-## Build and install from this repository
-
-Build the UI from this checkout. TREK's plugin SDK is still needed to validate and pack an installable archive.
-
-From the TREK repository root, install the workspace and SDK dependencies:
-
-```sh
-npm ci
-npm ci --prefix plugin-sdk
-npm run build --prefix plugin-sdk
-```
-
-Then validate and pack the plugin:
-
-```sh
-npm run validate --prefix plugins/visa-manager
-npm run pack --prefix plugins/visa-manager
-```
-
-This creates `plugins/visa-manager/visa-manager.zip`. In a TREK instance with `TREK_PLUGINS_ENABLED=1`, open **Admin → Plugins → Upload plugin**, upload the archive, then enable it and accept its three permissions. Open **Passports & Visas** from the navigation.
-
-`npm run pack` embeds the local styles and scripts in the archive's `client/index.html` so WebKit can load the full page in TREK's sandbox. The development sources stay separate. TREK provides the server SDK at runtime.
-
-### Testing the Hong Kong and Macao setting
-
-In TREK, open **Admin → Plugins**, find **Passports & Visas**, and choose **⋯ → Instance settings** on its row. Enable **Enable Hong Kong & Macao permit management** and save. After the plugin restarts, reopen its page; the **HK & Macao permits** and **HK & Macao crossings** tabs should appear. Disable the setting and save to hide both tabs. Existing records are preserved and should appear again when the setting is re-enabled.
-
-For local preview, create `dev-fixtures.json` in the plugin root and use a boolean to simulate the setting:
+Create `dev-fixtures.json` at the repository root to enable permits in the preview.
 
 ```json
 {
@@ -70,19 +27,11 @@ For local preview, create `dev-fixtures.json` in the plugin root and use a boole
 }
 ```
 
-Set the value to `false` to simulate the disabled state. Restart the preview service after editing the file, then reload the entire `/preview` page. This fixture only affects local preview; it does not change the instance setting stored by TREK.
+Restart the server and reload the entire preview page after editing the file. Check that **HK & Macao permits** and **HK & Macao crossings** appear. Set the flag to `false` to hide both tabs, then enable it again to check that records persist. These settings only affect the local preview.
 
-## Local preview
+### Test the interface language
 
-```sh
-npm run dev --prefix plugins/visa-manager
-```
-
-Open [http://localhost:4317/preview](http://localhost:4317/preview). The command rebuilds both the repository SDK and the plugin UI before starting the preview. Development records live in `.trek-dev/` and are excluded from the archive.
-
-After updating SDK preview code, restart the preview service and reload the entire `/preview` page. Reloading only its iframe does not update the outer confirmation handler. The preview disables response caching and detects service restarts.
-
-To test Simplified Chinese, open the preview page's developer console in the **top** frame and run:
+To switch to Simplified Chinese, select the **top** frame in the preview page's developer console and run the following snippet.
 
 ```js
 document.getElementById('f').contentWindow.postMessage(
@@ -91,25 +40,50 @@ document.getElementById('f').contentWindow.postMessage(
 );
 ```
 
-Use `en` to restore English. A page reload or a new host context can reset the preview to English. In a full TREK instance, select Simplified Chinese in TREK's language settings instead.
+Use `en` to switch back. Reloading the preview or receiving a new host context can reset the language to English. In a TREK instance, change the interface language directly.
 
-For dev-link on a development instance, set `TREK_PLUGINS_DEV_LINK=1`, unpack the built archive and link that extracted directory. The archive has already expanded the `<!-- trek:ui -->` marker; the raw source HTML has not.
+## Test and package
 
-## Checks
+| Command | What it checks or produces |
+| --- | --- |
+| `npm test` | SQLite business rules, permissions, translations, packaging and version PRs |
+| `npm run test:browser` | UI build and desktop and mobile checks against a temporary database |
+| `npm run validate` | UI build and TREK SDK validation |
+| `npm run pack` | UI build and `visa-manager.zip` in the repository root |
 
-Business and ownership tests use Node's built-in SQLite. Use Node **22.22.2+**, or another Node version supported by this TREK checkout.
+The browser test uses Chromium or Google Chrome. If neither is installed, run `npx playwright install chromium` first. It covers loading, empty states, retries, saving forms, trip sharing and touch interactions.
 
-```sh
-npm test --prefix plugins/visa-manager
-```
+If the plugin shrinks into the top-left corner in Chrome device mode, see [Chromium's iframe scaling issue](https://issues.chromium.org/issues/590532657). Select **Responsive**, keep the phone's viewport dimensions, choose **⋮ → Add device pixel ratio**, match the display's DPR and reload.
 
-The browser check requires the repository's Playwright dependency and an installed Chromium or Google Chrome:
+The pack script embeds scripts and styles in `client/index.html` so WebKit can load the page inside TREK's sandbox. Upload `visa-manager.zip` under **Admin → Plugins** to install the local build. For dev-link, set `TREK_PLUGINS_DEV_LINK=1` on a development instance, unpack the archive and link the extracted directory so the SDK has already expanded `<!-- trek:ui -->`.
 
-```sh
-npm run build --prefix plugins/visa-manager
-node plugins/visa-manager/test/browser-smoke.cjs
-```
+## Release a version
 
-It copies the plugin into a temporary directory and uses a separate database. It checks language fallback and switching, forms, archived-passport links, approval and refusal outcomes, approval-to-visa conversion, independent entry/departure locations, confirmation cancellation, persistence and mobile layout.
+The [Release workflow](https://github.com/sy-records/trek-plugin-visa-manager/actions/workflows/release.yml) prepares the version PR, runs tests and inlines client assets. It uses [`simps/trek-plugin-action@v1`](https://github.com/marketplace/actions/trek-plugin) to validate, package, sign and submit the plugin.
 
-If only the plugin shrinks into the top-left corner in Chrome device mode, check [Chromium's iframe scaling issue](https://issues.chromium.org/issues/590532657). Select **Responsive**, keep the phone's viewport dimensions, and use **⋮ → Add device pixel ratio** to match the display's DPR (often 2 on Retina displays). Reload the page. To find the display's DPR, check `window.devicePixelRatio` with device mode off and page zoom at 100%.
+### Preview
+
+Open **Actions → Release → Run workflow** on `main`. Enter a higher stable version such as `1.2.1` or `v1.2.1`. Select `dry_run` and start the workflow. Review the version diff in the log and the size and SHA-256 in the summary. A preview requires no secrets and creates no branch, PR, tag or release.
+
+### Before the first release
+
+Add these two [Actions secrets](https://github.com/sy-records/trek-plugin-visa-manager/settings/secrets/actions) to the repository.
+
+| Name | Value |
+| --- | --- |
+| `TREK_RELEASE_TOKEN` | A GitHub user token that can push branches and tags, open PRs and create releases here, update the publishing account's registry fork and open PRs against [TREK-Plugins](https://github.com/liketrek/TREK-Plugins). |
+| `TREK_SIGNING_KEY` | The existing Ed25519 private key in `~/.trek-plugin/signing.key`. Copy the complete PEM including the header, footer and line breaks. Keep a secure backup. |
+
+The workflow uses the user token for both PRs. Leave `GITHUB_TOKEN` read-only and **Allow GitHub Actions to create and approve pull requests** off. For a classic PAT, [`public_repo`](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps) covers all public repositories the account can write to.
+
+### Create and merge the version PR
+
+1. Clear `dry_run` and run the workflow. Review the `release/vX.Y.Z` PR linked in the summary. It should only change the current version in `package.json`, `trek-plugin.json`, `README.md` and `README.zh-CN.md`.
+2. Merge into `main`. The workflow verifies the merge, runs tests, builds and signs `plugin.zip`, creates a tag and GitHub Release, uploads the package and submits the registry PR. Closing the version PR without merging skips publication.
+3. Check the summary for the release, SHA-256 and registry PR. The GitHub Release is available immediately. The TREK registry updates when its maintainers merge the PR.
+
+## Troubleshooting releases
+
+- **A version PR is open.** Resolve an outstanding release first. A retry can reuse a matching branch and PR. Review the remote state if `main` has advanced, branch contents differ or the tag already exists.
+- **Version checks failed.** Check the current version in all four files. Keep feature changes in separate PRs and preserve historical upgrade notes and TREK compatibility requirements.
+- **Upload succeeded but registry submission failed.** Choose **Re-run failed jobs** on the original merge run with the same commit, SDK and build inputs. The Action checks the uploaded ZIP, repeats preflight and reuses an existing registry PR. Investigate a conflicting tag, a different package or a registry PR closed without merging before retrying.
